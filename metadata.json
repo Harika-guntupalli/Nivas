@@ -1,0 +1,6 @@
+{
+  "name": "NivasLedger — Apartment Maintenance & Expense Manager",
+  "description": "Encrypted apartment maintenance ledger for tracking owner and tenant records, recurring monthly collections, utility expenses, unit payment logs, and exportable financial statements.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
