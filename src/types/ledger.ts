@@ -113,7 +113,16 @@ export interface SecurityMetadata {
   encryptedBytes: number;
 }
 
+export interface ApartmentSummary {
+  id: string;
+  code: string;
+  buildingName: string;
+  memberPasswordConfigured: boolean;
+}
+
 export interface LedgerDataset {
+  apartmentId: string;
+  apartmentCode: string;
   settings: BuildingSettings;
   units: UnitRecord[];
   payments: PaymentRecord[];
@@ -123,12 +132,13 @@ export interface LedgerDataset {
 
 export interface AuthStatusResponse {
   initialized: boolean;
-  buildingName: string;
+  apartments: ApartmentSummary[];
   envAdminConfigured: boolean;
-  memberPasswordConfigured: boolean;
 }
 
 export interface SessionPayload {
+  apartmentId: string;
+  apartmentCode: string;
   role: UserRole;
   buildingName: string;
   issuedAt: number;

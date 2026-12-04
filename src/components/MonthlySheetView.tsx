@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import {
+  Check,
+  Clock,
   Download,
   FileImage,
   Pencil,
@@ -23,6 +25,7 @@ import {
   formatRsSlash,
   formatShortMonth,
   getPreviousMonth,
+  type FlatMonthSummary,
 } from '../lib/format';
 
 interface MonthlySheetViewProps {
@@ -30,6 +33,10 @@ interface MonthlySheetViewProps {
   month: string;
   role: UserRole;
   onSelectUnit: (unit: UnitRecord) => void;
+  onToggleFlatPaid: (row: FlatMonthSummary) => Promise<void>;
+  onAddUnit: () => void;
+  onEditUnit: (unit: UnitRecord) => void;
+  onDeleteUnit: (unit: UnitRecord) => void;
   onAddExpense: () => void;
   onEditExpense: (expense: ExpenseRecord) => void;
   onDeleteExpense: (expense: ExpenseRecord) => void;
@@ -44,6 +51,10 @@ export function MonthlySheetView({
   month,
   role,
   onSelectUnit,
+  onToggleFlatPaid,
+  onAddUnit,
+  onEditUnit,
+  onDeleteUnit,
   onAddExpense,
   onEditExpense,
   onDeleteExpense,
@@ -54,12 +65,19 @@ export function MonthlySheetView({
 }: MonthlySheetViewProps) {
   const [showSourceSheet, setShowSourceSheet] = useState(false);
   const [sourceImgError, setSourceImgError] = useState(false);
+  const [collectionFilter, setCollectionFilter] = useState<'all' | 'paid' | 'pending'>('all');
 
   const metrics = computeMonthlyMetrics(dataset, month);
   const isAdmin = role === 'admin';
-  const half = Math.ceil(metrics.flatRows.length / 2);
-  const leftFlats = metrics.flatRows.slice(0, half);
-  const rightFlats = metrics.flatRows.slice(half);
+  const visibleFlatRows = metrics.flatRows.filter((row) => {
+    if (collectionFilter === 'paid') return row.status === 'paid';
+    if (collectionFilter === 'pending') return row.status !== 'paid';
+    return true;
+  });
+  const half = Math.ceil(visibleFlatRows.length / 2);
+  const leftFlats = visibleFlatRows.slice(0, half);
+  const rightFlats = visibleFlatRows.slice(half);
+  const unpaidCount = metrics.flatRows.length - metrics.paidFlatsCount;
 
   const missingDuesCount = metrics.flatRows.filter((r) => r.payments.length === 0).length;
   const prevMonth = getPreviousMonth(month);
@@ -164,14 +182,24 @@ export function MonthlySheetView({
           )}
 
           {isAdmin && (
-            <button
-              type="button"
-              onClick={onAddExpense}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-md border border-slate-300 text-slate-800 bg-white hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5 shrink-0" />
-              <span>Add Expense</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={onAddUnit}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-md border border-slate-300 text-slate-800 bg-white hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>Add Flat</span>
+              </button>
+              <button
+                type="button"
+                onClick={onAddExpense}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-md border border-slate-300 text-slate-800 bg-white hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>Add Expense</span>
+              </button>
+            </>
           )}
         </div>
 
@@ -222,19 +250,69 @@ export function MonthlySheetView({
 
         {/* Section 1: Collection Grid */}
         <section className="mt-7">
-          <div className="flex flex-wrap items-baseline justify-between gap-2 mb-3">
-            <h3 className="text-sm font-bold text-[#1B365D] tracking-wide">
-              1. COLLECTION — {formatRs(dataset.settings.defaultMonthlyFee)} per flat
-            </h3>
-            <span className="no-print text-xs text-slate-500">
-              Select any flat to view or edit its unit ledger
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+            <div>
+              <h3 className="text-sm font-bold text-[#1B365D] tracking-wide">
+                1. COLLECTION — {formatRs(dataset.settings.defaultMonthlyFee)} per flat
+              </h3>
+              <p className="no-print text-xs text-slate-500 mt-0.5">
+                {isAdmin
+                  ? 'Mark full monthly payments as Paid or keep them Pending. Click a flat for its full unit ledger.'
+                  : 'Flats with completed monthly payments are marked Paid; unpaid balances remain Pending.'}
+              </p>
+            </div>
+
+            {metrics.flatRows.length > 0 && (
+              <div className="no-print inline-flex items-center gap-1 p-1 bg-slate-100 rounded-md">
+                {(
+                  [
+                    ['all', `All (${metrics.flatRows.length})`],
+                    ['paid', `Paid (${metrics.paidFlatsCount})`],
+                    ['pending', `Pending (${unpaidCount})`],
+                  ] as const
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setCollectionFilter(val)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                      collectionFilter === val
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {metrics.flatRows.length === 0 ? (
+            <div className="border border-slate-200 rounded p-8 text-center">
+              <div className="text-sm font-medium text-slate-800">
+                No flats added to this building yet
+              </div>
+              <p className="mt-1 text-xs text-slate-500 max-w-md mx-auto">
+                Add your apartment flats along with owner and tenant details to start tracking
+                monthly maintenance collections.
+              </p>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={onAddUnit}
+                  className="no-print mt-4 inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md bg-[#1B365D] text-white hover:bg-[#142A4A] transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>Add First Flat</span>
+                </button>
+              )}
+            </div>
+          ) : visibleFlatRows.length === 0 ? (
             <div className="border border-slate-200 rounded p-6 text-center text-sm text-slate-500">
-              No flats configured yet. Add flats in Units &amp; Residents to begin tracking monthly
-              collections.
+              {collectionFilter === 'paid'
+                ? 'No flats have completed their monthly payment yet.'
+                : 'All flats have completed their monthly payment.'}
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5">
@@ -252,46 +330,109 @@ export function MonthlySheetView({
                           ? 'Vacant'
                           : 'Owner';
 
-                    const statusColor =
-                      row.status === 'paid'
-                        ? 'text-emerald-700'
-                        : row.status === 'partial'
-                          ? 'text-amber-700'
-                          : 'text-red-700';
-                    const statusLabel =
-                      row.status === 'paid'
-                        ? 'Paid'
-                        : row.status === 'partial'
-                          ? 'Partial'
-                          : 'Pending';
+                    const isPaid = row.status === 'paid';
+                    const isPartial = row.status === 'partial';
+                    const togglingThis = busyAction === `toggle-paid-${row.unit.id}`;
 
                     return (
-                      <button
+                      <div
                         key={row.unit.id}
-                        type="button"
-                        onClick={() => onSelectUnit(row.unit)}
-                        className="w-full text-left flex items-center justify-between gap-3 px-3.5 py-2.5 border border-slate-200 bg-[#F8FAFC]/60 hover:bg-slate-100/80 hover:border-slate-300 transition-colors cursor-pointer rounded-xs"
+                        className="flex items-center justify-between gap-2 border border-slate-200 bg-[#F8FAFC]/60 hover:bg-slate-100/80 hover:border-slate-300 transition-colors rounded-xs"
                       >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 text-sm font-medium text-slate-900">
-                            <span className="font-mono">Flat {row.unit.flatNumber}</span>
-                            <span className="text-slate-300 no-print" aria-hidden="true">
-                              ·
-                            </span>
-                            <span className="text-xs text-slate-500 font-normal truncate no-print">
-                              {residentName} ({roleText})
-                            </span>
+                        <button
+                          type="button"
+                          onClick={() => onSelectUnit(row.unit)}
+                          className="flex-1 min-w-0 text-left flex items-center justify-between gap-3 px-3.5 py-2.5 cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 text-sm font-medium text-slate-900">
+                              <span className="font-mono whitespace-nowrap">
+                                Flat {row.unit.flatNumber}
+                              </span>
+                              <span className="text-slate-300 no-print" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="text-xs text-slate-500 font-normal truncate no-print">
+                                {residentName} ({roleText})
+                              </span>
+                            </div>
                           </div>
-                        </div>
-                        <div className="flex items-center gap-3 shrink-0">
-                          <span className={`text-xs font-medium no-print ${statusColor}`}>
-                            {statusLabel}
-                          </span>
-                          <span className="font-mono text-sm font-semibold text-slate-900 tabular-nums">
-                            {formatRs(row.paidAmount)}
-                          </span>
-                        </div>
-                      </button>
+                          <div className="flex items-center gap-2.5 shrink-0">
+                            <span className="font-mono text-sm font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                              {formatRs(row.paidAmount)}
+                            </span>
+                            {!isPaid && row.dueAmount > 0 && (
+                              <span className="no-print font-mono text-xs text-slate-400 tabular-nums whitespace-nowrap hidden sm:inline">
+                                / {formatRs(row.dueAmount)}
+                              </span>
+                            )}
+                            {!isAdmin && (
+                              <span
+                                className={`text-xs font-semibold whitespace-nowrap ${
+                                  isPaid
+                                    ? 'text-emerald-700'
+                                    : isPartial
+                                      ? 'text-amber-700'
+                                      : 'text-red-700'
+                                }`}
+                              >
+                                {isPaid ? 'Paid' : isPartial ? 'Pending (Partial)' : 'Pending'}
+                              </span>
+                            )}
+                          </div>
+                        </button>
+
+                        {isAdmin && (
+                          <div className="no-print flex items-center gap-1 pr-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => onToggleFlatPaid(row)}
+                              title={
+                                isPaid
+                                  ? `Paid (${formatRs(row.paidAmount)}) — click to mark Pending`
+                                  : `Click to mark ${formatRs(row.dueAmount)} payment as Paid`
+                              }
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded border transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+                                isPaid
+                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                  : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-[#1B365D] hover:text-white hover:border-[#1B365D]'
+                              }`}
+                            >
+                              {isPaid ? (
+                                <Check className="w-3.5 h-3.5 shrink-0" />
+                              ) : (
+                                <Clock className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span>
+                                {togglingThis
+                                  ? 'Saving...'
+                                  : isPaid
+                                    ? 'Paid'
+                                    : isPartial
+                                      ? 'Pending · Mark Paid'
+                                      : 'Pending · Mark Paid'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onEditUnit(row.unit)}
+                              className="p-1.5 text-slate-400 hover:text-[#1B365D] rounded cursor-pointer"
+                              aria-label={`Edit Flat ${row.unit.flatNumber}`}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteUnit(row.unit)}
+                              className="p-1.5 text-slate-400 hover:text-red-700 rounded cursor-pointer"
+                              aria-label={`Delete Flat ${row.unit.flatNumber}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -300,10 +441,17 @@ export function MonthlySheetView({
           )}
 
           {/* Total Collected Bar */}
-          <div className="mt-3 flex items-center justify-between px-4 py-2.5 bg-[#EFF6FF] border border-[#1B365D] rounded-xs">
-            <span className="text-sm font-bold text-[#1B365D] tracking-wide">
-              TOTAL COLLECTED
-            </span>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[#EFF6FF] border border-[#1B365D] rounded-xs">
+            <div className="flex items-center gap-3">
+              <span className="text-sm font-bold text-[#1B365D] tracking-wide">
+                TOTAL COLLECTED
+              </span>
+              {metrics.flatRows.length > 0 && (
+                <span className="no-print text-xs font-medium text-slate-600 tabular-nums">
+                  {metrics.paidFlatsCount} Paid · {unpaidCount} Pending
+                </span>
+              )}
+            </div>
             <span className="font-mono text-base font-bold text-[#1B365D] tabular-nums">
               {formatRs(metrics.totalCollected)}
             </span>

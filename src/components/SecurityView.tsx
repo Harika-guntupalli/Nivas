@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Check, Eye, EyeOff, KeyRound, Lock, ShieldCheck } from 'lucide-react';
+import { Check, Copy, Eye, EyeOff, KeyRound, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
 import type { BuildingSettings, SecurityMetadata } from '../types/ledger';
 import { formatDisplayDate } from '../lib/format';
 
 interface SecurityViewProps {
+  apartmentCode: string;
   settings: BuildingSettings;
   security: SecurityMetadata;
   onSaveSettings: (settings: BuildingSettings) => Promise<void>;
@@ -13,7 +14,15 @@ interface SecurityViewProps {
   }) => Promise<void>;
 }
 
+function generateReadablePassword(length = 10): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  const bytes = new Uint8Array(length);
+  window.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+}
+
 export function SecurityView({
+  apartmentCode,
   settings,
   security,
   onSaveSettings,
@@ -30,6 +39,10 @@ export function SecurityView({
   const [savingPw, setSavingPw] = useState(false);
   const [pwMsg, setPwMsg] = useState<string | null>(null);
   const [pwErr, setPwErr] = useState<string | null>(null);
+
+  // Transient client-only copy helper right after admin sets a new member password
+  const [lastSetMemberPassword, setLastSetMemberPassword] = useState<string | null>(null);
+  const [copiedInvite, setCopiedInvite] = useState(false);
 
   async function handleSettingsSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -55,13 +68,18 @@ export function SecurityView({
       return;
     }
     setSavingPw(true);
+    const savedMemberPw = newMemberPassword || null;
     try {
       await onUpdatePasswords({
         memberPassword: newMemberPassword || undefined,
         adminPassword: newAdminPassword || undefined,
       });
+      if (savedMemberPw) {
+        setLastSetMemberPassword(savedMemberPw);
+        setCopiedInvite(false);
+      }
       setPwMsg(
-        newMemberPassword
+        savedMemberPw
           ? 'Shared member password updated. Previous member sessions must sign in with the new password.'
           : 'Admin password updated and encrypted.'
       );
@@ -74,30 +92,65 @@ export function SecurityView({
     }
   }
 
+  async function handleCopyShareDetails() {
+    if (!lastSetMemberPassword) return;
+    const text = [
+      `Apartment: ${settings.buildingName}`,
+      `Apartment Code: ${apartmentCode}`,
+      `Member Login Password: ${lastSetMemberPassword}`,
+      'Select this apartment under "Member View" and enter the password above to view monthly statements and unit ledgers.',
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedInvite(true);
+      window.setTimeout(() => setCopiedInvite(false), 3000);
+    } catch {
+      setCopiedInvite(false);
+    }
+  }
+
   return (
     <div className="space-y-8 max-w-4xl">
       {/* Shared Member Password & Admin Credentials */}
       <section className="bg-white border border-slate-200 rounded-lg p-6">
-        <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200">
+        <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-200">
           <div>
             <div className="flex items-center gap-2 text-base font-bold text-slate-900">
               <KeyRound className="w-4 h-4 text-[#1B365D] shrink-0" />
-              <span>Shared Member Password &amp; Access Control</span>
+              <span>Apartment Login Code &amp; Shared Member Password</span>
             </div>
             <p className="mt-1 text-sm text-slate-600">
-              Create or rotate the shared password distributed to apartment owners and tenants.
-              Members can view all monthly sheets, unit ledgers, and export statements, while
-              editing stays restricted to Admin sessions.
+              Give apartment owners and tenants the apartment code below along with the shared
+              member password so they can log in to this apartment&apos;s financial statements.
             </p>
+          </div>
+          <div className="text-right">
+            <div className="text-xs text-slate-500">Apartment Access Code</div>
+            <div className="mt-0.5 font-mono text-base font-bold text-[#1B365D]">
+              {apartmentCode}
+            </div>
           </div>
         </div>
 
         <form onSubmit={handlePasswordSubmit} className="mt-5 space-y-5">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <div>
-              <label className="block text-xs font-medium text-slate-700">
-                New Shared Member Password (6+ characters)
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-medium text-slate-700">
+                  New Given Member Password (6+ characters)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewMemberPassword(generateReadablePassword(10));
+                    setShowPasswords(true);
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#1B365D] hover:underline cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Generate</span>
+                </button>
+              </div>
               <div className="mt-1.5 relative">
                 <input
                   type={showPasswords ? 'text' : 'password'}
@@ -105,7 +158,7 @@ export function SecurityView({
                   value={newMemberPassword}
                   onChange={(e) => setNewMemberPassword(e.target.value)}
                   placeholder="Share with apartment residents"
-                  className="w-full rounded-md border border-slate-300 px-3.5 py-2 pr-10 text-sm focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
+                  className="w-full rounded-md border border-slate-300 px-3.5 py-2 pr-10 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
                 />
                 <button
                   type="button"
@@ -160,6 +213,30 @@ export function SecurityView({
             <div className="flex items-center gap-2 rounded-md bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-sm text-emerald-800">
               <Check className="w-4 h-4 shrink-0" />
               <span>{pwMsg}</span>
+            </div>
+          )}
+
+          {/* Shareable credentials box right after updating member password */}
+          {lastSetMemberPassword && (
+            <div className="rounded-md bg-[#FEFCE8] border border-[#CA8A04] p-4 flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1 text-xs text-slate-800">
+                <div className="font-bold text-[#1B365D]">
+                  Member Login Credentials Ready to Share
+                </div>
+                <div>
+                  Apartment: <strong className="font-semibold">{settings.buildingName}</strong> ·
+                  Code: <strong className="font-mono">{apartmentCode}</strong> · Password:{' '}
+                  <strong className="font-mono">{lastSetMemberPassword}</strong>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleCopyShareDetails}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#1B365D] text-white hover:bg-[#142A4A] cursor-pointer whitespace-nowrap"
+              >
+                {copiedInvite ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedInvite ? 'Copied to Clipboard' : 'Copy Member Invite'}</span>
+              </button>
             </div>
           )}
 
@@ -331,8 +408,8 @@ export function SecurityView({
           <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
           <p>
             Passwords are never stored in plaintext—both admin and member passwords use salted{' '}
-            <code className="font-mono">scrypt</code> hashes, and active session tokens remain
-            strictly in browser memory rather than local storage.
+            <code className="font-mono">scrypt</code> hashes, sessions are scoped to this apartment
+            only, and active tokens remain strictly in browser memory.
           </p>
         </div>
       </section>

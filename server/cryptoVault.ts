@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  ApartmentSummary,
   LedgerDataset,
   SecurityMetadata,
   SessionPayload,
@@ -9,7 +10,7 @@ import type {
 } from '../src/types/ledger.ts';
 import { createSeedData, type VaultCoreData } from './seedData.ts';
 
-interface AuthCredentials {
+export interface AuthCredentials {
   adminPasswordHash: string | null;
   memberPasswordHash: string | null;
   adminPasswordUpdatedAt: string | null;
@@ -18,8 +19,15 @@ interface AuthCredentials {
   memberTokenVersion: number;
 }
 
-export interface VaultState extends VaultCoreData {
+export interface ApartmentVaultEntry extends VaultCoreData {
+  id: string;
+  code: string;
+  createdAt: string;
   auth: AuthCredentials;
+}
+
+export interface MultiApartmentVaultState {
+  apartments: Record<string, ApartmentVaultEntry>;
 }
 
 interface EncryptedEnvelope {
@@ -88,15 +96,19 @@ interface InternalTokenClaims extends SessionPayload {
 }
 
 export function signSessionToken(
-  role: UserRole,
-  buildingName: string,
-  tokenVersion: number
+  apartment: ApartmentVaultEntry,
+  role: UserRole
 ): { token: string; session: SessionPayload } {
   const issuedAt = Date.now();
   const expiresAt = issuedAt + SESSION_TTL_MS;
+  const tokenVersion =
+    role === 'admin' ? apartment.auth.adminTokenVersion : apartment.auth.memberTokenVersion;
+
   const claims: InternalTokenClaims = {
+    apartmentId: apartment.id,
+    apartmentCode: apartment.code,
     role,
-    buildingName,
+    buildingName: apartment.settings.buildingName,
     issuedAt,
     expiresAt,
     tv: tokenVersion,
@@ -109,13 +121,20 @@ export function signSessionToken(
 
   return {
     token: `${payloadB64}.${signatureB64}`,
-    session: { role, buildingName, issuedAt, expiresAt },
+    session: {
+      apartmentId: claims.apartmentId,
+      apartmentCode: claims.apartmentCode,
+      role: claims.role,
+      buildingName: claims.buildingName,
+      issuedAt,
+      expiresAt,
+    },
   };
 }
 
 export function verifySessionToken(
   token: string,
-  auth: AuthCredentials
+  apartments: Record<string, ApartmentVaultEntry>
 ): SessionPayload | null {
   if (!token || !token.includes('.')) return null;
   const [payloadB64, signatureB64] = token.split('.');
@@ -144,13 +163,20 @@ export function verifySessionToken(
     if (claims.role !== 'admin' && claims.role !== 'member') return null;
     if (typeof claims.expiresAt !== 'number' || Date.now() > claims.expiresAt) return null;
 
+    const apartment = apartments[claims.apartmentId];
+    if (!apartment) return null;
+
     const currentVersion =
-      claims.role === 'admin' ? auth.adminTokenVersion : auth.memberTokenVersion;
+      claims.role === 'admin'
+        ? apartment.auth.adminTokenVersion
+        : apartment.auth.memberTokenVersion;
     if (claims.tv !== currentVersion) return null;
 
     return {
+      apartmentId: apartment.id,
+      apartmentCode: apartment.code,
       role: claims.role,
-      buildingName: claims.buildingName,
+      buildingName: apartment.settings.buildingName,
       issuedAt: claims.issuedAt,
       expiresAt: claims.expiresAt,
     };
@@ -160,7 +186,7 @@ export function verifySessionToken(
 }
 
 export class EncryptedLedgerVault {
-  private state: VaultState;
+  private state: MultiApartmentVaultState;
   private lastEncryptedAt: string;
   private encryptedBytes: number;
   private keySource: 'env' | 'ephemeral';
@@ -184,28 +210,17 @@ export class EncryptedLedgerVault {
     return EPHEMERAL_VAULT_KEY;
   }
 
-  private createFreshState(): VaultState {
-    const seed = createSeedData();
-    return {
-      ...seed,
-      auth: {
-        adminPasswordHash: null,
-        memberPasswordHash: null,
-        adminPasswordUpdatedAt: null,
-        memberPasswordUpdatedAt: null,
-        adminTokenVersion: 1,
-        memberTokenVersion: 1,
-      },
-    };
+  private createFreshState(): MultiApartmentVaultState {
+    return { apartments: {} };
   }
 
-  private loadOrInitialize(): VaultState {
+  private loadOrInitialize(): MultiApartmentVaultState {
     if (fs.existsSync(VAULT_FILE)) {
       try {
         const raw = fs.readFileSync(VAULT_FILE, 'utf8');
         const envelope = JSON.parse(raw) as EncryptedEnvelope;
         if (
-          envelope.version === 1 &&
+          envelope.version === 2 &&
           envelope.algorithm === 'aes-256-gcm' &&
           envelope.keySource === this.keySource &&
           typeof envelope.iv === 'string' &&
@@ -223,14 +238,15 @@ export class EncryptedLedgerVault {
             decipher.update(Buffer.from(envelope.ciphertext, 'hex')),
             decipher.final(),
           ]).toString('utf8');
-          const parsed = JSON.parse(decrypted) as VaultState;
-          this.lastEncryptedAt = envelope.updatedAt || new Date().toISOString();
-          this.encryptedBytes = Buffer.byteLength(raw, 'utf8');
-          return parsed;
+          const parsed = JSON.parse(decrypted) as MultiApartmentVaultState;
+          if (parsed && typeof parsed.apartments === 'object' && parsed.apartments !== null) {
+            this.lastEncryptedAt = envelope.updatedAt || new Date().toISOString();
+            this.encryptedBytes = Buffer.byteLength(raw, 'utf8');
+            return parsed;
+          }
         }
       } catch {
-        // If decryption key changed across restarts (e.g., ephemeral dev key),
-        // initialize a fresh encrypted vault rather than exposing plaintext.
+        // Re-initialize fresh encrypted vault if key changed across dev restarts
       }
     }
 
@@ -253,7 +269,7 @@ export class EncryptedLedgerVault {
     const updatedAt = new Date().toISOString();
 
     const envelope: EncryptedEnvelope = {
-      version: 1,
+      version: 2,
       algorithm: 'aes-256-gcm',
       keySource: this.keySource,
       salt,
@@ -272,50 +288,115 @@ export class EncryptedLedgerVault {
     this.encryptedBytes = Buffer.byteLength(serialized, 'utf8');
   }
 
-  public getState(): VaultState {
-    return this.state;
+  public getApartmentsMap(): Record<string, ApartmentVaultEntry> {
+    return this.state.apartments;
+  }
+
+  public listApartmentSummaries(): ApartmentSummary[] {
+    return Object.values(this.state.apartments)
+      .sort((a, b) => a.settings.buildingName.localeCompare(b.settings.buildingName))
+      .map((apt) => ({
+        id: apt.id,
+        code: apt.code,
+        buildingName: apt.settings.buildingName,
+        memberPasswordConfigured: Boolean(apt.auth.memberPasswordHash),
+      }));
+  }
+
+  public getApartmentById(id: string): ApartmentVaultEntry | null {
+    return this.state.apartments[id] ?? null;
+  }
+
+  public findApartmentByIdentifier(identifier: string): ApartmentVaultEntry | null {
+    const trimmed = identifier.trim();
+    if (!trimmed) return null;
+    if (this.state.apartments[trimmed]) return this.state.apartments[trimmed];
+    const lower = trimmed.toLowerCase();
+    return (
+      Object.values(this.state.apartments).find(
+        (apt) =>
+          apt.code.toLowerCase() === lower ||
+          apt.settings.buildingName.toLowerCase() === lower
+      ) ?? null
+    );
+  }
+
+  public registerApartment(params: {
+    buildingName: string;
+    code: string;
+    adminPassword: string;
+    memberPassword: string;
+    includeNovExpenses: boolean;
+  }): ApartmentVaultEntry {
+    const id = `apt-${crypto.randomUUID().slice(0, 8)}`;
+    const now = new Date().toISOString();
+    const seed = createSeedData();
+
+    const entry: ApartmentVaultEntry = {
+      id,
+      code: params.code.toUpperCase(),
+      createdAt: now,
+      settings: {
+        ...seed.settings,
+        buildingName: params.buildingName,
+        openingCorpus: params.includeNovExpenses ? seed.settings.openingCorpus : 0,
+      },
+      units: [],
+      payments: [],
+      expenses: params.includeNovExpenses ? seed.expenses : [],
+      auth: {
+        adminPasswordHash: hashPassword(params.adminPassword),
+        memberPasswordHash: hashPassword(params.memberPassword),
+        adminPasswordUpdatedAt: now,
+        memberPasswordUpdatedAt: now,
+        adminTokenVersion: 1,
+        memberTokenVersion: 1,
+      },
+    };
+
+    this.state.apartments[id] = entry;
+    this.persist();
+    return entry;
   }
 
   public isEnvAdminConfigured(): boolean {
     return Boolean(process.env.ADMIN_PASSCODE?.trim());
   }
 
-  public isInitialized(): boolean {
-    return this.isEnvAdminConfigured() || Boolean(this.state.auth.adminPasswordHash);
-  }
-
-  public verifyAdminLogin(password: string): boolean {
+  public verifyAdminLogin(apartment: ApartmentVaultEntry, password: string): boolean {
     const envPass = process.env.ADMIN_PASSCODE?.trim();
-    if (envPass) {
-      return timingSafeEqualString(password, envPass);
+    if (envPass && timingSafeEqualString(password, envPass)) {
+      return true;
     }
-    return verifyPassword(password, this.state.auth.adminPasswordHash);
+    return verifyPassword(password, apartment.auth.adminPasswordHash);
   }
 
-  public verifyMemberLogin(password: string): boolean {
-    return verifyPassword(password, this.state.auth.memberPasswordHash);
+  public verifyMemberLogin(apartment: ApartmentVaultEntry, password: string): boolean {
+    return verifyPassword(password, apartment.auth.memberPasswordHash);
   }
 
-  public getSecurityMetadata(): SecurityMetadata {
+  public getSecurityMetadata(apartment: ApartmentVaultEntry): SecurityMetadata {
     return {
       algorithm: 'AES-256-GCM',
       keySource: this.keySource,
       lastEncryptedAt: this.lastEncryptedAt,
-      memberPasswordUpdatedAt: this.state.auth.memberPasswordUpdatedAt,
-      adminPasswordUpdatedAt: this.state.auth.adminPasswordUpdatedAt,
+      memberPasswordUpdatedAt: apartment.auth.memberPasswordUpdatedAt,
+      adminPasswordUpdatedAt: apartment.auth.adminPasswordUpdatedAt,
       envAdminOverride: this.isEnvAdminConfigured(),
-      memberPasswordConfigured: Boolean(this.state.auth.memberPasswordHash),
+      memberPasswordConfigured: Boolean(apartment.auth.memberPasswordHash),
       encryptedBytes: this.encryptedBytes,
     };
   }
 
-  public toPublicDataset(): LedgerDataset {
+  public toPublicDataset(apartment: ApartmentVaultEntry): LedgerDataset {
     return {
-      settings: this.state.settings,
-      units: this.state.units,
-      payments: this.state.payments,
-      expenses: this.state.expenses,
-      security: this.getSecurityMetadata(),
+      apartmentId: apartment.id,
+      apartmentCode: apartment.code,
+      settings: apartment.settings,
+      units: apartment.units,
+      payments: apartment.payments,
+      expenses: apartment.expenses,
+      security: this.getSecurityMetadata(apartment),
     };
   }
 }

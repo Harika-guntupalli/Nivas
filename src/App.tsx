@@ -7,8 +7,10 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Building2,
   Calendar,
+  Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   FileSpreadsheet,
   History,
   LogOut,
@@ -22,9 +24,11 @@ import {
 import { api, ApiError } from './lib/api';
 import {
   formatMonthLabel,
+  formatRs,
   getAvailableMonths,
   getNextMonth,
   getPreviousMonth,
+  type FlatMonthSummary,
 } from './lib/format';
 import type {
   AuthStatusResponse,
@@ -35,7 +39,7 @@ import type {
   SessionPayload,
   UnitRecord,
 } from './types/ledger';
-import { AuthGate } from './components/AuthGate';
+import { AuthGate, type ShareableMemberInvite } from './components/AuthGate';
 import { MonthlySheetView } from './components/MonthlySheetView';
 import { UnitsView } from './components/UnitsView';
 import { UnitLedgerDrawer } from './components/UnitLedgerDrawer';
@@ -44,6 +48,7 @@ import { PaymentHistoryView } from './components/PaymentHistoryView';
 import { ExportReportsView } from './components/ExportReportsView';
 import { SecurityView } from './components/SecurityView';
 import { ExpenseModal } from './components/ExpenseModal';
+import { UnitModal } from './components/UnitModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 
 type NavTab = 'sheet' | 'units' | 'expenses' | 'payments' | 'reports' | 'security';
@@ -71,11 +76,15 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
+  const [unitModalOpen, setUnitModalOpen] = useState(false);
+  const [editingUnit, setEditingUnit] = useState<UnitRecord | null>(null);
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<ExpenseRecord | null>(null);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [memberInvite, setMemberInvite] = useState<ShareableMemberInvite | null>(null);
+  const [copiedInvite, setCopiedInvite] = useState(false);
 
   const showNotice = useCallback((kind: 'success' | 'error', text: string) => {
     setNotice({ kind, text });
@@ -121,9 +130,11 @@ export default function App() {
   );
 
   const handleAuthenticated = useCallback(
-    (newToken: string, newSession: SessionPayload) => {
+    (newToken: string, newSession: SessionPayload, invite?: ShareableMemberInvite) => {
       setToken(newToken);
       setSession(newSession);
+      setMemberInvite(invite ?? null);
+      setCopiedInvite(false);
       setActiveTab('sheet');
       loadLedger(newToken);
     },
@@ -135,7 +146,25 @@ export default function App() {
     setSession(null);
     setDataset(null);
     setSelectedUnitId(null);
+    setMemberInvite(null);
     loadAuthStatus();
+  }
+
+  async function handleCopyMemberInvite() {
+    if (!memberInvite) return;
+    const text = [
+      `Apartment: ${memberInvite.buildingName}`,
+      `Apartment Code: ${memberInvite.apartmentCode}`,
+      `Member Login Password: ${memberInvite.memberPassword}`,
+      'Select this apartment under "Member View" and enter the password above to access the financial statements.',
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedInvite(true);
+      window.setTimeout(() => setCopiedInvite(false), 3000);
+    } catch {
+      setCopiedInvite(false);
+    }
   }
 
   // ---------- CRUD Handlers ----------
@@ -188,6 +217,92 @@ export default function App() {
     await api.updatePayment(token, id, payload);
     showNotice('success', 'Payment entry updated.');
     await loadLedger(token);
+  }
+
+  async function handleToggleFlatPaid(row: FlatMonthSummary) {
+    if (!token) return;
+    const actionKey = `toggle-paid-${row.unit.id}`;
+    setBusyAction(actionKey);
+    try {
+      const targetDue = row.dueAmount > 0 ? row.dueAmount : row.unit.monthlyMaintenance;
+      const isCurrentlyPaid = row.status === 'paid';
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const paidDate = todayIso.startsWith(selectedMonth) ? todayIso : `${selectedMonth}-05`;
+      const isTenant = row.unit.occupancyType === 'tenant' && Boolean(row.unit.tenantName);
+      const defaultPayer = isTenant ? row.unit.tenantName : row.unit.ownerName;
+      const receiptNo = `RCP-${selectedMonth.replace('-', '').slice(2)}-${row.unit.flatNumber}`;
+
+      if (isCurrentlyPaid) {
+        // Revert flat payment for this month back to Pending (Rs. 0)
+        if (row.payments.length > 0) {
+          const primary = row.payments[0];
+          await api.updatePayment(token, primary.id, {
+            month: selectedMonth,
+            dueAmount: targetDue,
+            paidAmount: 0,
+            status: 'pending',
+            paidDate: '',
+            paymentMode: primary.paymentMode,
+            paidByRole: primary.paidByRole,
+            payerName: primary.payerName || defaultPayer,
+            receiptNo: '',
+            notes: primary.notes || 'Monthly maintenance pending',
+          });
+          // Clean up any additional split entries for this month so balance resets to Rs. 0
+          for (const extra of row.payments.slice(1)) {
+            await api.deletePayment(token, extra.id);
+          }
+        }
+        showNotice('success', `Flat ${row.unit.flatNumber} marked as Pending.`);
+      } else {
+        // Mark full monthly payment (e.g. Rs. 2,000) as Paid
+        if (row.payments.length > 0) {
+          const primary = row.payments[0];
+          await api.updatePayment(token, primary.id, {
+            month: selectedMonth,
+            dueAmount: targetDue,
+            paidAmount: targetDue,
+            status: 'paid',
+            paidDate: primary.paidDate || paidDate,
+            paymentMode: primary.paymentMode || 'UPI',
+            paidByRole: primary.paidByRole,
+            payerName: primary.payerName || defaultPayer,
+            receiptNo: primary.receiptNo || receiptNo,
+            notes: primary.notes || 'Monthly maintenance payment',
+          });
+          for (const extra of row.payments.slice(1)) {
+            await api.deletePayment(token, extra.id);
+          }
+        } else {
+          await api.createPayment(token, {
+            unitId: row.unit.id,
+            month: selectedMonth,
+            dueAmount: targetDue,
+            paidAmount: targetDue,
+            status: 'paid',
+            paidDate,
+            paymentMode: 'UPI',
+            paidByRole: isTenant ? 'tenant' : 'owner',
+            payerName: defaultPayer,
+            receiptNo,
+            notes: 'Monthly maintenance payment',
+          });
+        }
+        showNotice(
+          'success',
+          `Flat ${row.unit.flatNumber} marked as Paid (${formatRs(targetDue)}).`
+        );
+      }
+
+      await loadLedger(token);
+    } catch (err) {
+      showNotice(
+        'error',
+        err instanceof Error ? err.message : 'Unable to update flat payment status.'
+      );
+    } finally {
+      setBusyAction(null);
+    }
   }
 
   async function handleConfirmDelete() {
@@ -353,8 +468,11 @@ export default function App() {
           <div className="text-base font-bold tracking-tight text-[#1B365D] whitespace-nowrap">
             NivasLedger
           </div>
-          <div className="mt-1 text-xs text-slate-500 truncate">
+          <div className="mt-1 text-xs text-slate-600 truncate">
             {dataset?.settings.buildingName || session.buildingName}
+          </div>
+          <div className="mt-0.5 text-xs font-mono text-slate-400">
+            Code: {dataset?.apartmentCode || session.apartmentCode}
           </div>
         </div>
 
@@ -397,7 +515,7 @@ export default function App() {
             className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
           >
             <LogOut className="w-4 h-4 shrink-0" />
-            <span>Sign Out</span>
+            <span>Switch Apartment / Sign Out</span>
           </button>
         </div>
       </aside>
@@ -541,6 +659,43 @@ export default function App() {
           </div>
         </header>
 
+        {/* One-time Shareable Member Invite Banner right after registering apartment */}
+        {memberInvite && (
+          <div className="no-print px-4 sm:px-8 pt-4">
+            <div className="max-w-6xl mx-auto px-4 py-3 rounded-md border border-[#CA8A04] bg-[#FEFCE8] flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-slate-800">
+                <span className="font-bold text-[#1B365D]">Share Member Login:</span>{' '}
+                <span>
+                  Apartment <strong>{memberInvite.buildingName}</strong> · Code{' '}
+                  <strong className="font-mono">{memberInvite.apartmentCode}</strong> · Given
+                  Password <strong className="font-mono">{memberInvite.memberPassword}</strong>
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyMemberInvite}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-[#1B365D] text-white hover:bg-[#142A4A] cursor-pointer whitespace-nowrap"
+                >
+                  {copiedInvite ? (
+                    <Check className="w-3.5 h-3.5" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedInvite ? 'Copied' : 'Copy Details'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMemberInvite(null)}
+                  className="px-2 py-1 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Feedback Toast Banner */}
         {notice && (
           <div className="no-print px-4 sm:px-8 pt-4">
@@ -580,6 +735,23 @@ export default function App() {
                     month={selectedMonth}
                     role={session.role}
                     onSelectUnit={(unit) => setSelectedUnitId(unit.id)}
+                    onToggleFlatPaid={handleToggleFlatPaid}
+                    onAddUnit={() => {
+                      setEditingUnit(null);
+                      setUnitModalOpen(true);
+                    }}
+                    onEditUnit={(unit) => {
+                      setEditingUnit(unit);
+                      setUnitModalOpen(true);
+                    }}
+                    onDeleteUnit={(unit) =>
+                      setPendingDelete({
+                        kind: 'unit',
+                        id: unit.id,
+                        title: `Delete Flat ${unit.flatNumber}?`,
+                        description: `This removes Flat ${unit.flatNumber} (${unit.ownerName}) and all of its associated payment history logs from the encrypted vault.`,
+                      })
+                    }
                     onAddExpense={() => {
                       setEditingExpense(null);
                       setExpenseModalOpen(true);
@@ -610,7 +782,14 @@ export default function App() {
                     selectedMonth={selectedMonth}
                     role={session.role}
                     onOpenLedger={(unit) => setSelectedUnitId(unit.id)}
-                    onSaveUnit={handleSaveUnit}
+                    onAddUnit={() => {
+                      setEditingUnit(null);
+                      setUnitModalOpen(true);
+                    }}
+                    onEditUnit={(unit) => {
+                      setEditingUnit(unit);
+                      setUnitModalOpen(true);
+                    }}
                     onDeleteUnit={(unit) =>
                       setPendingDelete({
                         kind: 'unit',
@@ -685,6 +864,7 @@ export default function App() {
 
                 {activeTab === 'security' && isAdmin && (
                   <SecurityView
+                    apartmentCode={dataset.apartmentCode}
                     settings={dataset.settings}
                     security={dataset.security}
                     onSaveSettings={handleSaveSettings}
@@ -705,6 +885,18 @@ export default function App() {
           defaultMonth={selectedMonth}
           role={session.role}
           onClose={() => setSelectedUnitId(null)}
+          onEditUnit={(unit) => {
+            setEditingUnit(unit);
+            setUnitModalOpen(true);
+          }}
+          onDeleteUnit={(unit) =>
+            setPendingDelete({
+              kind: 'unit',
+              id: unit.id,
+              title: `Delete Flat ${unit.flatNumber}?`,
+              description: `This removes Flat ${unit.flatNumber} (${unit.ownerName}) and all of its associated payment history logs from the encrypted vault.`,
+            })
+          }
           onCreatePayment={handleCreatePayment}
           onUpdatePayment={handleUpdatePayment}
           onDeletePayment={async (p) => {
@@ -715,6 +907,28 @@ export default function App() {
               description: `Remove the ${formatMonthLabel(p.month)} payment log entry from Flat ${p.flatNumber}'s ledger.`,
             });
           }}
+        />
+      )}
+
+      {/* Flat & Resident Add/Edit Modal */}
+      {dataset && (
+        <UnitModal
+          open={unitModalOpen}
+          defaultMonthlyFee={dataset.settings.defaultMonthlyFee}
+          editingUnit={editingUnit}
+          onClose={() => {
+            setUnitModalOpen(false);
+            setEditingUnit(null);
+          }}
+          onSave={handleSaveUnit}
+          onRequestDelete={(unit) =>
+            setPendingDelete({
+              kind: 'unit',
+              id: unit.id,
+              title: `Delete Flat ${unit.flatNumber}?`,
+              description: `This removes Flat ${unit.flatNumber} (${unit.ownerName}) and all of its associated payment history logs from the encrypted vault.`,
+            })
+          }
         />
       )}
 

@@ -67,15 +67,18 @@ export const api = {
     return requestJson<AuthStatusResponse>('/api/auth/status');
   },
 
-  setupVault(payload: {
+  registerApartment(payload: {
     buildingName: string;
+    apartmentCode: string;
     adminPassword: string;
     memberPassword: string;
+    includeNovExpenses: boolean;
   }): Promise<{ token: string; session: SessionPayload }> {
-    return requestJson('/api/auth/setup', { method: 'POST', body: payload });
+    return requestJson('/api/auth/register-apartment', { method: 'POST', body: payload });
   },
 
   login(payload: {
+    apartmentIdentifier: string;
     role: UserRole;
     password: string;
   }): Promise<{ token: string; session: SessionPayload }> {

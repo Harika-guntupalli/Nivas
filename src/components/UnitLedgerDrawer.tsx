@@ -17,6 +17,8 @@ interface UnitLedgerDrawerProps {
   defaultMonth: string;
   role: UserRole;
   onClose: () => void;
+  onEditUnit: (unit: UnitRecord) => void;
+  onDeleteUnit: (unit: UnitRecord) => void;
   onCreatePayment: (
     payload: Omit<PaymentRecord, 'id' | 'flatNumber' | 'updatedAt'>
   ) => Promise<void>;
@@ -33,6 +35,8 @@ export function UnitLedgerDrawer({
   defaultMonth,
   role,
   onClose,
+  onEditUnit,
+  onDeleteUnit,
   onCreatePayment,
   onUpdatePayment,
   onDeletePayment,
@@ -156,21 +160,43 @@ export function UnitLedgerDrawer({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Drawer Header */}
-        <div className="px-6 py-5 bg-[#1B365D] text-white flex items-center justify-between">
+        <div className="px-6 py-5 bg-[#1B365D] text-white flex items-center justify-between gap-3">
           <div>
             <div className="text-xs text-slate-300">Individual Unit Ledger</div>
             <h3 className="text-xl font-bold text-white font-mono">
               Flat {unit.flatNumber}
             </h3>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-2 text-slate-300 hover:text-white rounded cursor-pointer"
-            aria-label="Close unit ledger"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {isAdmin && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onEditUnit(unit)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Edit Flat</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDeleteUnit(unit)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded bg-red-600/80 hover:bg-red-600 text-white transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete</span>
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-2 text-slate-300 hover:text-white rounded cursor-pointer"
+              aria-label="Close unit ledger"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         <div className="p-6 space-y-6 flex-1">
