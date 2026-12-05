@@ -2,6 +2,7 @@ import type {
   AuthStatusResponse,
   BuildingSettings,
   CorpusTransactionRecord,
+  EncryptedApartmentEnvelope,
   ExpenseRecord,
   LedgerDataset,
   PaymentRecord,
@@ -54,7 +55,10 @@ async function requestJson<T>(
 
   if (!res.ok) {
     const errMsg =
-      data && typeof data === 'object' && 'error' in data && typeof (data as { error: unknown }).error === 'string'
+      data &&
+      typeof data === 'object' &&
+      'error' in data &&
+      typeof (data as { error: unknown }).error === 'string'
         ? (data as { error: string }).error
         : `Request failed (${res.status})`;
     throw new ApiError(errMsg, res.status);
@@ -68,13 +72,21 @@ export const api = {
     return requestJson<AuthStatusResponse>('/api/auth/status');
   },
 
+  getLocalVaultRecords(): Promise<{ records: EncryptedApartmentEnvelope[] }> {
+    return requestJson<{ records: EncryptedApartmentEnvelope[] }>('/api/vault/local-records');
+  },
+
   registerApartment(payload: {
     buildingName: string;
     apartmentCode: string;
     adminPassword: string;
     memberPassword: string;
     includeNovExpenses: boolean;
-  }): Promise<{ token: string; session: SessionPayload }> {
+  }): Promise<{
+    token: string;
+    session: SessionPayload;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
     return requestJson('/api/auth/register-apartment', { method: 'POST', body: payload });
   },
 
@@ -82,6 +94,7 @@ export const api = {
     apartmentIdentifier: string;
     role: UserRole;
     password: string;
+    cloudRecord?: EncryptedApartmentEnvelope | null;
   }): Promise<{ token: string; session: SessionPayload }> {
     return requestJson('/api/auth/login', { method: 'POST', body: payload });
   },
@@ -93,7 +106,11 @@ export const api = {
   updateSettings(
     token: string,
     settings: BuildingSettings
-  ): Promise<{ settings: BuildingSettings; security: SecurityMetadata }> {
+  ): Promise<{
+    settings: BuildingSettings;
+    security: SecurityMetadata;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
     return requestJson('/api/settings', { method: 'PUT', token, body: settings });
   },
 
@@ -105,6 +122,7 @@ export const api = {
     security: SecurityMetadata;
     token: string | null;
     session: SessionPayload | null;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
   }> {
     return requestJson('/api/auth/passwords', { method: 'PUT', token, body: payload });
   },
@@ -112,7 +130,11 @@ export const api = {
   createUnit(
     token: string,
     unit: Omit<UnitRecord, 'id' | 'updatedAt'>
-  ): Promise<{ unit: UnitRecord; security: SecurityMetadata }> {
+  ): Promise<{
+    unit: UnitRecord;
+    security: SecurityMetadata;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
     return requestJson('/api/units', { method: 'POST', token, body: unit });
   },
 
@@ -120,7 +142,11 @@ export const api = {
     token: string,
     id: string,
     unit: Omit<UnitRecord, 'id' | 'updatedAt'>
-  ): Promise<{ unit: UnitRecord; security: SecurityMetadata }> {
+  ): Promise<{
+    unit: UnitRecord;
+    security: SecurityMetadata;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
     return requestJson(`/api/units/${encodeURIComponent(id)}`, {
       method: 'PUT',
       token,
@@ -132,7 +158,11 @@ export const api = {
     token: string,
     id: string,
     deletePayments = false
-  ): Promise<{ deletedId: string; security: SecurityMetadata }> {
+  ): Promise<{
+    deletedId: string;
+    security: SecurityMetadata;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
     const qs = deletePayments ? '?deletePayments=true' : '';
     return requestJson(`/api/units/${encodeURIComponent(id)}${qs}`, {
       method: 'DELETE',
@@ -143,7 +173,11 @@ export const api = {
   createPayment(
     token: string,
     payment: Omit<PaymentRecord, 'id' | 'flatNumber' | 'updatedAt'>
-  ): Promise<{ payment: PaymentRecord; security: SecurityMetadata }> {
+  ): Promise<{
+    payment: PaymentRecord;
+    security: SecurityMetadata;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
     return requestJson('/api/payments', { method: 'POST', token, body: payment });
   },
 
@@ -151,7 +185,11 @@ export const api = {
     token: string,
     id: string,
     payment: Omit<PaymentRecord, 'id' | 'unitId' | 'flatNumber' | 'updatedAt'>
-  ): Promise<{ payment: PaymentRecord; security: SecurityMetadata }> {
+  ): Promise<{
+    payment: PaymentRecord;
+    security: SecurityMetadata;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
     return requestJson(`/api/payments/${encodeURIComponent(id)}`, {
       method: 'PUT',
       token,
@@ -162,7 +200,11 @@ export const api = {
   deletePayment(
     token: string,
     id: string
-  ): Promise<{ deletedId: string; security: SecurityMetadata }> {
+  ): Promise<{
+    deletedId: string;
+    security: SecurityMetadata;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
     return requestJson(`/api/payments/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       token,
@@ -172,7 +214,12 @@ export const api = {
   generateMonthDues(
     token: string,
     month: string
-  ): Promise<{ createdCount: number; payments: PaymentRecord[]; security: SecurityMetadata }> {
+  ): Promise<{
+    createdCount: number;
+    payments: PaymentRecord[];
+    security: SecurityMetadata;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
     return requestJson('/api/payments/generate-month', {
       method: 'POST',
       token,
@@ -183,7 +230,11 @@ export const api = {
   createExpense(
     token: string,
     expense: Omit<ExpenseRecord, 'id' | 'updatedAt'>
-  ): Promise<{ expense: ExpenseRecord; security: SecurityMetadata }> {
+  ): Promise<{
+    expense: ExpenseRecord;
+    security: SecurityMetadata;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
     return requestJson('/api/expenses', { method: 'POST', token, body: expense });
   },
 
@@ -191,7 +242,11 @@ export const api = {
     token: string,
     id: string,
     expense: Omit<ExpenseRecord, 'id' | 'updatedAt'>
-  ): Promise<{ expense: ExpenseRecord; security: SecurityMetadata }> {
+  ): Promise<{
+    expense: ExpenseRecord;
+    security: SecurityMetadata;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
     return requestJson(`/api/expenses/${encodeURIComponent(id)}`, {
       method: 'PUT',
       token,
@@ -202,7 +257,11 @@ export const api = {
   deleteExpense(
     token: string,
     id: string
-  ): Promise<{ deletedId: string; security: SecurityMetadata }> {
+  ): Promise<{
+    deletedId: string;
+    security: SecurityMetadata;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
     return requestJson(`/api/expenses/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       token,
@@ -213,7 +272,12 @@ export const api = {
     token: string,
     sourceMonth: string,
     targetMonth: string
-  ): Promise<{ createdCount: number; expenses: ExpenseRecord[]; security: SecurityMetadata }> {
+  ): Promise<{
+    createdCount: number;
+    expenses: ExpenseRecord[];
+    security: SecurityMetadata;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
     return requestJson('/api/expenses/copy-recurring', {
       method: 'POST',
       token,
@@ -224,7 +288,11 @@ export const api = {
   createCorpusTransaction(
     token: string,
     tx: Omit<CorpusTransactionRecord, 'id' | 'updatedAt'>
-  ): Promise<{ transaction: CorpusTransactionRecord; security: SecurityMetadata }> {
+  ): Promise<{
+    transaction: CorpusTransactionRecord;
+    security: SecurityMetadata;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
     return requestJson('/api/corpus', { method: 'POST', token, body: tx });
   },
 
@@ -232,7 +300,11 @@ export const api = {
     token: string,
     id: string,
     tx: Omit<CorpusTransactionRecord, 'id' | 'updatedAt'>
-  ): Promise<{ transaction: CorpusTransactionRecord; security: SecurityMetadata }> {
+  ): Promise<{
+    transaction: CorpusTransactionRecord;
+    security: SecurityMetadata;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
     return requestJson(`/api/corpus/${encodeURIComponent(id)}`, {
       method: 'PUT',
       token,
@@ -243,7 +315,11 @@ export const api = {
   deleteCorpusTransaction(
     token: string,
     id: string
-  ): Promise<{ deletedId: string; security: SecurityMetadata }> {
+  ): Promise<{
+    deletedId: string;
+    security: SecurityMetadata;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
     return requestJson(`/api/corpus/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       token,

@@ -39,7 +39,7 @@ const vault = new EncryptedLedgerVault();
 const app = express();
 
 app.disable('x-powered-by');
-app.use(express.json({ limit: '256kb' }));
+app.use(express.json({ limit: '1mb' }));
 
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -133,6 +133,12 @@ app.get('/api/auth/status', (_req, res) => {
   });
 });
 
+app.get('/api/vault/local-records', (_req, res) => {
+  // Returns only already-encrypted AES-256-GCM apartment envelopes (zero plaintext PII)
+  // so existing local apartments can be synced into Cloud Firestore by the authenticated owner.
+  res.json({ records: vault.listEncryptedRecords() });
+});
+
 app.post('/api/auth/register-apartment', rateLimitAuth, (req, res) => {
   const buildingName = sanitizeText(req.body?.buildingName, 120);
   const rawCode = sanitizeText(req.body?.apartmentCode, 24).toUpperCase();
@@ -180,7 +186,11 @@ app.post('/api/auth/register-apartment', rateLimitAuth, (req, res) => {
   });
 
   const { token, session } = signSessionToken(apartment, 'admin');
-  res.status(201).json({ token, session });
+  res.status(201).json({
+    token,
+    session,
+    encryptedRecord: vault.exportEncryptedRecord(apartment.id),
+  });
 });
 
 app.post('/api/auth/login', rateLimitAuth, (req, res) => {
@@ -195,6 +205,11 @@ app.post('/api/auth/login', rateLimitAuth, (req, res) => {
   if (!role || !password) {
     res.status(400).json({ error: 'Please select an access mode and enter the given password.' });
     return;
+  }
+
+  // Hydrate encrypted apartment envelope fetched from Cloud Firestore if provided
+  if (req.body?.cloudRecord) {
+    vault.hydrateEncryptedRecord(req.body.cloudRecord);
   }
 
   const result = vault.authenticateAndUnlock(identifier, role, password);
@@ -281,6 +296,7 @@ app.put('/api/auth/passwords', requireAuth, requireAdmin, (req: AuthenticatedReq
     security: vault.getSecurityMetadata(apartment),
     token: refreshedToken,
     session: refreshedSession,
+    encryptedRecord: vault.exportEncryptedRecord(apartment.id),
   });
 });
 
@@ -317,7 +333,11 @@ app.put('/api/settings', requireAuth, requireAdmin, (req: AuthenticatedRequest, 
     footerNote,
   };
   vault.persist(apartment.id);
-  res.json({ settings: apartment.settings, security: vault.getSecurityMetadata(apartment) });
+  res.json({
+    settings: apartment.settings,
+    security: vault.getSecurityMetadata(apartment),
+    encryptedRecord: vault.exportEncryptedRecord(apartment.id),
+  });
 });
 
 // ---------- Units CRUD (Admin Only) ----------
@@ -378,7 +398,11 @@ app.post('/api/units', requireAuth, requireAdmin, (req: AuthenticatedRequest, re
     a.flatNumber.localeCompare(b.flatNumber, undefined, { numeric: true })
   );
   vault.persist(apartment.id);
-  res.status(201).json({ unit: newUnit, security: vault.getSecurityMetadata(apartment) });
+  res.status(201).json({
+    unit: newUnit,
+    security: vault.getSecurityMetadata(apartment),
+    encryptedRecord: vault.exportEncryptedRecord(apartment.id),
+  });
 });
 
 app.put('/api/units/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
@@ -445,7 +469,11 @@ app.put('/api/units/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest,
     a.flatNumber.localeCompare(b.flatNumber, undefined, { numeric: true })
   );
   vault.persist(apartment.id);
-  res.json({ unit, security: vault.getSecurityMetadata(apartment) });
+  res.json({
+    unit,
+    security: vault.getSecurityMetadata(apartment),
+    encryptedRecord: vault.exportEncryptedRecord(apartment.id),
+  });
 });
 
 app.delete('/api/units/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
@@ -460,7 +488,11 @@ app.delete('/api/units/:id', requireAuth, requireAdmin, (req: AuthenticatedReque
     apartment.payments = apartment.payments.filter((p) => p.unitId !== removed.id);
   }
   vault.persist(apartment.id);
-  res.json({ deletedId: removed.id, security: vault.getSecurityMetadata(apartment) });
+  res.json({
+    deletedId: removed.id,
+    security: vault.getSecurityMetadata(apartment),
+    encryptedRecord: vault.exportEncryptedRecord(apartment.id),
+  });
 });
 
 // ---------- Payments & Unit Ledger CRUD (Admin Only) ----------
@@ -534,7 +566,11 @@ app.post('/api/payments', requireAuth, requireAdmin, (req: AuthenticatedRequest,
 
   apartment.payments.push(payment);
   vault.persist(apartment.id);
-  res.status(201).json({ payment, security: vault.getSecurityMetadata(apartment) });
+  res.status(201).json({
+    payment,
+    security: vault.getSecurityMetadata(apartment),
+    encryptedRecord: vault.exportEncryptedRecord(apartment.id),
+  });
 });
 
 app.put('/api/payments/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
@@ -577,7 +613,11 @@ app.put('/api/payments/:id', requireAuth, requireAdmin, (req: AuthenticatedReque
   payment.updatedAt = new Date().toISOString();
 
   vault.persist(apartment.id);
-  res.json({ payment, security: vault.getSecurityMetadata(apartment) });
+  res.json({
+    payment,
+    security: vault.getSecurityMetadata(apartment),
+    encryptedRecord: vault.exportEncryptedRecord(apartment.id),
+  });
 });
 
 app.delete('/api/payments/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
@@ -589,7 +629,11 @@ app.delete('/api/payments/:id', requireAuth, requireAdmin, (req: AuthenticatedRe
   }
   const [removed] = apartment.payments.splice(idx, 1);
   vault.persist(apartment.id);
-  res.json({ deletedId: removed.id, security: vault.getSecurityMetadata(apartment) });
+  res.json({
+    deletedId: removed.id,
+    security: vault.getSecurityMetadata(apartment),
+    encryptedRecord: vault.exportEncryptedRecord(apartment.id),
+  });
 });
 
 app.post(
@@ -639,6 +683,7 @@ app.post(
       createdCount: created.length,
       payments: created,
       security: vault.getSecurityMetadata(apartment),
+      encryptedRecord: created.length > 0 ? vault.exportEncryptedRecord(apartment.id) : null,
     });
   }
 );
@@ -691,7 +736,11 @@ app.post('/api/expenses', requireAuth, requireAdmin, (req: AuthenticatedRequest,
 
   apartment.expenses.push(expense);
   vault.persist(apartment.id);
-  res.status(201).json({ expense, security: vault.getSecurityMetadata(apartment) });
+  res.status(201).json({
+    expense,
+    security: vault.getSecurityMetadata(apartment),
+    encryptedRecord: vault.exportEncryptedRecord(apartment.id),
+  });
 });
 
 app.put('/api/expenses/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
@@ -735,7 +784,11 @@ app.put('/api/expenses/:id', requireAuth, requireAdmin, (req: AuthenticatedReque
   expense.updatedAt = new Date().toISOString();
 
   vault.persist(apartment.id);
-  res.json({ expense, security: vault.getSecurityMetadata(apartment) });
+  res.json({
+    expense,
+    security: vault.getSecurityMetadata(apartment),
+    encryptedRecord: vault.exportEncryptedRecord(apartment.id),
+  });
 });
 
 app.delete('/api/expenses/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
@@ -747,7 +800,11 @@ app.delete('/api/expenses/:id', requireAuth, requireAdmin, (req: AuthenticatedRe
   }
   const [removed] = apartment.expenses.splice(idx, 1);
   vault.persist(apartment.id);
-  res.json({ deletedId: removed.id, security: vault.getSecurityMetadata(apartment) });
+  res.json({
+    deletedId: removed.id,
+    security: vault.getSecurityMetadata(apartment),
+    encryptedRecord: vault.exportEncryptedRecord(apartment.id),
+  });
 });
 
 app.post(
@@ -802,6 +859,7 @@ app.post(
       createdCount: created.length,
       expenses: created,
       security: vault.getSecurityMetadata(apartment),
+      encryptedRecord: created.length > 0 ? vault.exportEncryptedRecord(apartment.id) : null,
     });
   }
 );
@@ -862,7 +920,11 @@ app.post('/api/corpus', requireAuth, requireAdmin, (req: AuthenticatedRequest, r
 
   apartment.corpusTransactions.push(record);
   vault.persist(apartment.id);
-  res.status(201).json({ transaction: record, security: vault.getSecurityMetadata(apartment) });
+  res.status(201).json({
+    transaction: record,
+    security: vault.getSecurityMetadata(apartment),
+    encryptedRecord: vault.exportEncryptedRecord(apartment.id),
+  });
 });
 
 app.put('/api/corpus/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
@@ -906,7 +968,11 @@ app.put('/api/corpus/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest
   record.updatedAt = new Date().toISOString();
 
   vault.persist(apartment.id);
-  res.json({ transaction: record, security: vault.getSecurityMetadata(apartment) });
+  res.json({
+    transaction: record,
+    security: vault.getSecurityMetadata(apartment),
+    encryptedRecord: vault.exportEncryptedRecord(apartment.id),
+  });
 });
 
 app.delete('/api/corpus/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
@@ -921,7 +987,11 @@ app.delete('/api/corpus/:id', requireAuth, requireAdmin, (req: AuthenticatedRequ
   }
   const [removed] = apartment.corpusTransactions.splice(idx, 1);
   vault.persist(apartment.id);
-  res.json({ deletedId: removed.id, security: vault.getSecurityMetadata(apartment) });
+  res.json({
+    deletedId: removed.id,
+    security: vault.getSecurityMetadata(apartment),
+    encryptedRecord: vault.exportEncryptedRecord(apartment.id),
+  });
 });
 
 // ---------- Exportable Monthly Financial Statement CSV ----------

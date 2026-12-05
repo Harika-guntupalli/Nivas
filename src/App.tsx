@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Building2,
   Calendar,
@@ -22,6 +23,14 @@ import {
   X,
 } from 'lucide-react';
 import { api, ApiError } from './lib/api';
+import { auth, signInWithGoogle, signOutGoogle } from './lib/firebase';
+import {
+  createCloudApartment,
+  listCloudApartments,
+  migrateLocalRecordsToCloud,
+  syncCloudApartmentLedger,
+  syncCloudApartmentPasswords,
+} from './lib/cloudVault';
 import {
   formatMonthLabel,
   formatRs,
@@ -31,10 +40,12 @@ import {
   type FlatMonthSummary,
 } from './lib/format';
 import type {
+  ApartmentSummary,
   AuthStatusResponse,
   BuildingSettings,
   CorpusTransactionRecord,
   CorpusTransactionType,
+  EncryptedApartmentEnvelope,
   ExpenseRecord,
   LedgerDataset,
   PaymentRecord,
@@ -66,6 +77,13 @@ interface PendingDelete {
 export default function App() {
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
+
+  // Firebase Auth + Cloud Firestore encrypted apartment directory
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [firebaseReady, setFirebaseReady] = useState(false);
+  const [cloudApartments, setCloudApartments] = useState<ApartmentSummary[]>([]);
+  const [cloudSyncBusy, setCloudSyncBusy] = useState(false);
+  const [cloudNotice, setCloudNotice] = useState<string | null>(null);
 
   // Bearer token stays strictly in React memory — never localStorage/sessionStorage
   const [token, setToken] = useState<string | null>(null);
@@ -110,9 +128,104 @@ export default function App() {
     }
   }, []);
 
+  const refreshCloudDirectory = useCallback(async (user: User) => {
+    setCloudSyncBusy(true);
+    try {
+      // Automatically migrate any locally encrypted apartments (e.g. from dev server) into Cloud Firestore
+      let migratedCount = 0;
+      try {
+        const localRes = await api.getLocalVaultRecords();
+        if (localRes.records.length > 0) {
+          migratedCount = await migrateLocalRecordsToCloud(user, localRes.records);
+        }
+      } catch {
+        // Non-fatal if local server has no records or migration already exists
+      }
+
+      const list = await listCloudApartments(user);
+      setCloudApartments(list);
+      if (migratedCount > 0) {
+        setCloudNotice(
+          `Synced ${migratedCount} saved ${migratedCount === 1 ? 'apartment' : 'apartments'} to cloud storage for browser access.`
+        );
+      } else {
+        setCloudNotice(null);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to sync with cloud storage.';
+      setCloudNotice(msg.startsWith('{') ? 'Cloud sync permission check failed. Please sign in again.' : msg);
+    } finally {
+      setCloudSyncBusy(false);
+    }
+  }, []);
+
   useEffect(() => {
     loadAuthStatus();
   }, [loadAuthStatus]);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setFirebaseReady(true);
+      if (user) {
+        void refreshCloudDirectory(user);
+      } else {
+        setCloudApartments([]);
+        setCloudNotice(null);
+      }
+    });
+    return unsubscribe;
+  }, [refreshCloudDirectory]);
+
+  const syncEncryptedRecordToCloud = useCallback(
+    async (
+      record: EncryptedApartmentEnvelope | null | undefined,
+      mode: 'create' | 'ledger' | 'settings' | 'passwords'
+    ) => {
+      if (!record || !firebaseUser) return;
+      try {
+        if (mode === 'create') {
+          await createCloudApartment(firebaseUser, record);
+          const list = await listCloudApartments(firebaseUser);
+          setCloudApartments(list);
+        } else if (mode === 'settings') {
+          await syncCloudApartmentLedger(record, true);
+          const list = await listCloudApartments(firebaseUser);
+          setCloudApartments(list);
+        } else if (mode === 'passwords') {
+          await syncCloudApartmentPasswords(record);
+        } else {
+          await syncCloudApartmentLedger(record, false);
+        }
+      } catch {
+        // Local encrypted server vault is already saved; show non-blocking notice
+        showNotice(
+          'error',
+          'Saved locally, but cloud sync could not update this apartment (verify you are signed into the owner Google account).'
+        );
+      }
+    },
+    [firebaseUser, showNotice]
+  );
+
+  const mergedAuthStatus = useMemo<AuthStatusResponse | null>(() => {
+    if (!authStatus) return null;
+    const byCode = new Map<string, ApartmentSummary>();
+    for (const apt of authStatus.apartments) {
+      byCode.set(apt.code.toUpperCase(), apt);
+    }
+    for (const apt of cloudApartments) {
+      byCode.set(apt.code.toUpperCase(), apt);
+    }
+    const merged = Array.from(byCode.values()).sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+    return {
+      ...authStatus,
+      initialized: merged.length > 0,
+      apartments: merged,
+    };
+  }, [authStatus, cloudApartments]);
 
   const loadLedger = useCallback(
     async (activeToken: string) => {
@@ -137,7 +250,12 @@ export default function App() {
   );
 
   const handleAuthenticated = useCallback(
-    (newToken: string, newSession: SessionPayload, invite?: ShareableMemberInvite) => {
+    (
+      newToken: string,
+      newSession: SessionPayload,
+      invite?: ShareableMemberInvite,
+      createdRecord?: EncryptedApartmentEnvelope | null
+    ) => {
       setToken(newToken);
       setSession(newSession);
       setLastApartmentId(newSession.apartmentId);
@@ -146,8 +264,11 @@ export default function App() {
       setActiveTab('sheet');
       loadLedger(newToken);
       loadAuthStatus();
+      if (createdRecord) {
+        void syncEncryptedRecordToCloud(createdRecord, 'create');
+      }
     },
-    [loadAuthStatus, loadLedger]
+    [loadAuthStatus, loadLedger, syncEncryptedRecordToCloud]
   );
 
   function handleSignOut() {
@@ -157,6 +278,9 @@ export default function App() {
     setSelectedUnitId(null);
     setMemberInvite(null);
     loadAuthStatus();
+    if (firebaseUser) {
+      void refreshCloudDirectory(firebaseUser);
+    }
   }
 
   async function handleCopyMemberInvite() {
@@ -184,10 +308,12 @@ export default function App() {
   ) {
     if (!token) return;
     if (editingId) {
-      await api.updateUnit(token, editingId, payload);
+      const res = await api.updateUnit(token, editingId, payload);
+      await syncEncryptedRecordToCloud(res.encryptedRecord, 'ledger');
       showNotice('success', `Flat ${payload.flatNumber} updated.`);
     } else {
-      await api.createUnit(token, payload);
+      const res = await api.createUnit(token, payload);
+      await syncEncryptedRecordToCloud(res.encryptedRecord, 'ledger');
       showNotice('success', `Flat ${payload.flatNumber} added to building directory.`);
     }
     await loadLedger(token);
@@ -199,10 +325,12 @@ export default function App() {
   ) {
     if (!token) return;
     if (editingId) {
-      await api.updateExpense(token, editingId, payload);
+      const res = await api.updateExpense(token, editingId, payload);
+      await syncEncryptedRecordToCloud(res.encryptedRecord, 'ledger');
       showNotice('success', `Updated expense "${payload.title}".`);
     } else {
-      await api.createExpense(token, payload);
+      const res = await api.createExpense(token, payload);
+      await syncEncryptedRecordToCloud(res.encryptedRecord, 'ledger');
       showNotice('success', `Recorded expense "${payload.title}".`);
     }
     setSelectedMonth(payload.month);
@@ -215,10 +343,12 @@ export default function App() {
   ) {
     if (!token) return;
     if (editingId) {
-      await api.updateCorpusTransaction(token, editingId, payload);
+      const res = await api.updateCorpusTransaction(token, editingId, payload);
+      await syncEncryptedRecordToCloud(res.encryptedRecord, 'ledger');
       showNotice('success', `Updated corpus entry "${payload.title}".`);
     } else {
-      await api.createCorpusTransaction(token, payload);
+      const res = await api.createCorpusTransaction(token, payload);
+      await syncEncryptedRecordToCloud(res.encryptedRecord, 'ledger');
       showNotice(
         'success',
         payload.type === 'addition'
@@ -234,7 +364,8 @@ export default function App() {
     payload: Omit<PaymentRecord, 'id' | 'flatNumber' | 'updatedAt'>
   ) {
     if (!token) return;
-    await api.createPayment(token, payload);
+    const res = await api.createPayment(token, payload);
+    await syncEncryptedRecordToCloud(res.encryptedRecord, 'ledger');
     showNotice('success', 'Payment entry recorded in unit ledger.');
     await loadLedger(token);
   }
@@ -244,7 +375,8 @@ export default function App() {
     payload: Omit<PaymentRecord, 'id' | 'unitId' | 'flatNumber' | 'updatedAt'>
   ) {
     if (!token) return;
-    await api.updatePayment(token, id, payload);
+    const res = await api.updatePayment(token, id, payload);
+    await syncEncryptedRecordToCloud(res.encryptedRecord, 'ledger');
     showNotice('success', 'Payment entry updated.');
     await loadLedger(token);
   }
@@ -261,12 +393,12 @@ export default function App() {
       const isTenant = row.unit.occupancyType === 'tenant' && Boolean(row.unit.tenantName);
       const defaultPayer = isTenant ? row.unit.tenantName : row.unit.ownerName;
       const receiptNo = `RCP-${selectedMonth.replace('-', '').slice(2)}-${row.unit.flatNumber}`;
+      let latestRecord: EncryptedApartmentEnvelope | null = null;
 
       if (isCurrentlyPaid) {
-        // Revert flat payment for this month back to Pending (Rs. 0)
         if (row.payments.length > 0) {
           const primary = row.payments[0];
-          await api.updatePayment(token, primary.id, {
+          const res = await api.updatePayment(token, primary.id, {
             month: selectedMonth,
             dueAmount: targetDue,
             paidAmount: 0,
@@ -278,17 +410,18 @@ export default function App() {
             receiptNo: '',
             notes: primary.notes || 'Monthly maintenance pending',
           });
-          // Clean up any additional split entries for this month so balance resets to Rs. 0
+          latestRecord = res.encryptedRecord;
           for (const extra of row.payments.slice(1)) {
-            await api.deletePayment(token, extra.id);
+            const delRes = await api.deletePayment(token, extra.id);
+            latestRecord = delRes.encryptedRecord;
           }
         }
+        await syncEncryptedRecordToCloud(latestRecord, 'ledger');
         showNotice('success', `Flat ${row.unit.flatNumber} marked as Pending.`);
       } else {
-        // Mark full monthly payment (e.g. Rs. 2,000) as Paid
         if (row.payments.length > 0) {
           const primary = row.payments[0];
-          await api.updatePayment(token, primary.id, {
+          const res = await api.updatePayment(token, primary.id, {
             month: selectedMonth,
             dueAmount: targetDue,
             paidAmount: targetDue,
@@ -300,11 +433,13 @@ export default function App() {
             receiptNo: primary.receiptNo || receiptNo,
             notes: primary.notes || 'Monthly maintenance payment',
           });
+          latestRecord = res.encryptedRecord;
           for (const extra of row.payments.slice(1)) {
-            await api.deletePayment(token, extra.id);
+            const delRes = await api.deletePayment(token, extra.id);
+            latestRecord = delRes.encryptedRecord;
           }
         } else {
-          await api.createPayment(token, {
+          const res = await api.createPayment(token, {
             unitId: row.unit.id,
             month: selectedMonth,
             dueAmount: targetDue,
@@ -317,7 +452,9 @@ export default function App() {
             receiptNo,
             notes: 'Monthly maintenance payment',
           });
+          latestRecord = res.encryptedRecord;
         }
+        await syncEncryptedRecordToCloud(latestRecord, 'ledger');
         showNotice(
           'success',
           `Flat ${row.unit.flatNumber} marked as Paid (${formatRs(targetDue)}).`
@@ -339,20 +476,26 @@ export default function App() {
     if (!token || !pendingDelete) return;
     setBusyAction('delete');
     try {
+      let latestRecord: EncryptedApartmentEnvelope | null = null;
       if (pendingDelete.kind === 'unit') {
-        await api.deleteUnit(token, pendingDelete.id, true);
+        const res = await api.deleteUnit(token, pendingDelete.id, true);
+        latestRecord = res.encryptedRecord;
         if (selectedUnitId === pendingDelete.id) setSelectedUnitId(null);
         showNotice('success', 'Flat and its unit ledger entries deleted.');
       } else if (pendingDelete.kind === 'expense') {
-        await api.deleteExpense(token, pendingDelete.id);
+        const res = await api.deleteExpense(token, pendingDelete.id);
+        latestRecord = res.encryptedRecord;
         showNotice('success', 'Expense entry deleted.');
       } else if (pendingDelete.kind === 'payment') {
-        await api.deletePayment(token, pendingDelete.id);
+        const res = await api.deletePayment(token, pendingDelete.id);
+        latestRecord = res.encryptedRecord;
         showNotice('success', 'Payment log entry deleted.');
       } else if (pendingDelete.kind === 'corpus') {
-        await api.deleteCorpusTransaction(token, pendingDelete.id);
+        const res = await api.deleteCorpusTransaction(token, pendingDelete.id);
+        latestRecord = res.encryptedRecord;
         showNotice('success', 'Corpus fund entry deleted.');
       }
+      await syncEncryptedRecordToCloud(latestRecord, 'ledger');
       setPendingDelete(null);
       await loadLedger(token);
     } catch (err) {
@@ -370,6 +513,7 @@ export default function App() {
       if (res.createdCount === 0) {
         showNotice('success', `All flats already have dues created for ${formatMonthLabel(monthToGenerate)}.`);
       } else {
+        await syncEncryptedRecordToCloud(res.encryptedRecord, 'ledger');
         showNotice(
           'success',
           `Generated recurring monthly dues for ${res.createdCount} flats (${formatMonthLabel(monthToGenerate)}).`
@@ -391,6 +535,7 @@ export default function App() {
       if (res.createdCount === 0) {
         showNotice('success', 'No new recurring expenses needed copying for this month.');
       } else {
+        await syncEncryptedRecordToCloud(res.encryptedRecord, 'ledger');
         showNotice(
           'success',
           `Copied ${res.createdCount} recurring expenses into ${formatMonthLabel(selectedMonth)}.`
@@ -406,7 +551,8 @@ export default function App() {
 
   async function handleSaveSettings(nextSettings: BuildingSettings) {
     if (!token) return;
-    await api.updateSettings(token, nextSettings);
+    const res = await api.updateSettings(token, nextSettings);
+    await syncEncryptedRecordToCloud(res.encryptedRecord, 'settings');
     setSession((prev) =>
       prev ? { ...prev, buildingName: nextSettings.buildingName } : prev
     );
@@ -420,6 +566,7 @@ export default function App() {
   }) {
     if (!token) return;
     const res = await api.updatePasswords(token, payload);
+    await syncEncryptedRecordToCloud(res.encryptedRecord, 'passwords');
     if (res.token && res.session) {
       setToken(res.token);
       setSession(res.session);
@@ -462,7 +609,7 @@ export default function App() {
     );
   }
 
-  if (!authStatus) {
+  if (!mergedAuthStatus) {
     return (
       <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
         <div className="text-sm text-slate-500">Loading encrypted apartment ledger...</div>
@@ -473,8 +620,18 @@ export default function App() {
   if (!token || !session) {
     return (
       <AuthGate
-        status={authStatus}
+        status={mergedAuthStatus}
         initialApartmentId={lastApartmentId}
+        firebaseUser={firebaseUser}
+        firebaseReady={firebaseReady}
+        cloudSyncBusy={cloudSyncBusy}
+        cloudNotice={cloudNotice}
+        onGoogleSignIn={async () => {
+          await signInWithGoogle();
+        }}
+        onGoogleSignOut={async () => {
+          await signOutGoogle();
+        }}
         onAuthenticated={handleAuthenticated}
       />
     );

@@ -1,0 +1,180 @@
+{
+  "entities": {
+    "ApartmentCode": {
+      "title": "ApartmentCode",
+      "description": "Public lookup directory mapping an uppercase apartment access code to its encrypted vault document ID. Contains no resident PII or financial data.",
+      "type": "object",
+      "properties": {
+        "apartmentId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier of the corresponding encrypted apartment vault document."
+        },
+        "code": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9_\\-]+$",
+          "description": "Unique uppercase apartment access code."
+        },
+        "buildingName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name of the apartment building."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the apartment creator/owner."
+        },
+        "memberPasswordConfigured": {
+          "type": "boolean",
+          "description": "Whether a shared member passcode has been set."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the apartment was registered."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the directory record was last updated."
+        }
+      },
+      "required": [
+        "apartmentId",
+        "code",
+        "buildingName",
+        "ownerUid",
+        "memberPasswordConfigured",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ApartmentVault": {
+      "title": "ApartmentVault",
+      "description": "AES-256-GCM encrypted apartment financial vault storing salted scrypt password hashes, wrapped 256-bit DEKs, and encrypted ledger ciphertext. Contains zero plaintext PII.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Apartment vault identifier matching document ID."
+        },
+        "code": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9_\\-]+$",
+          "description": "Uppercase apartment access code matching /apartmentCodes/{code}."
+        },
+        "buildingName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name of the apartment building."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the apartment creator/owner."
+        },
+        "createdAtIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40,
+          "description": "Original ISO-8601 creation timestamp string preserved for envelope compatibility."
+        },
+        "auth": {
+          "type": "object",
+          "description": "Salted scrypt credential hashes and token versions."
+        },
+        "wrappedDekAdmin": {
+          "type": "object",
+          "description": "AES-256-GCM wrapped 256-bit DEK for admin password."
+        },
+        "wrappedDekMember": {
+          "type": "object",
+          "description": "AES-256-GCM wrapped 256-bit DEK for shared member passcode."
+        },
+        "encryptedLedger": {
+          "type": "object",
+          "description": "AES-256-GCM encrypted payload containing settings, units, payments, expenses, and corpus entries."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the vault document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the vault document was last modified."
+        }
+      },
+      "required": [
+        "id",
+        "code",
+        "buildingName",
+        "ownerUid",
+        "createdAtIso",
+        "auth",
+        "wrappedDekAdmin",
+        "wrappedDekMember",
+        "encryptedLedger",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Trusted admin marker document granting application-level administrative privileges.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin Firebase Auth UID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin entry was created."
+        }
+      },
+      "required": ["uid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/apartmentCodes/{code}": {
+      "schema": {
+        "$ref": "#/entities/ApartmentCode"
+      },
+      "description": "Lookup directory keyed by uppercase apartment code; links atomically to /apartmentVaults/{apartmentId}."
+    },
+    "/apartmentVaults/{apartmentId}": {
+      "schema": {
+        "$ref": "#/entities/ApartmentVault"
+      },
+      "description": "Encrypted per-apartment financial vault storing AES-256-GCM ciphertext and wrapped DEKs."
+    },
+    "/admins/{userId}": {
+      "schema": {
+        "$ref": "#/entities/AdminUser"
+      },
+      "description": "Trusted admin role registry; readable only by self or bootstrapped admin, never client-writable by non-admins."
+    }
+  }
+}

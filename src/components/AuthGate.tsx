@@ -1,15 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
   Building2,
+  Cloud,
   Eye,
   EyeOff,
   KeyRound,
   Lock,
+  LogOut,
   RefreshCw,
   Users,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
-import type { AuthStatusResponse, SessionPayload } from '../types/ledger';
+import { fetchCloudApartmentRecord } from '../lib/cloudVault';
+import type {
+  AuthStatusResponse,
+  EncryptedApartmentEnvelope,
+  SessionPayload,
+} from '../types/ledger';
 
 export interface ShareableMemberInvite {
   buildingName: string;
@@ -20,10 +28,17 @@ export interface ShareableMemberInvite {
 interface AuthGateProps {
   status: AuthStatusResponse;
   initialApartmentId?: string | null;
+  firebaseUser: User | null;
+  firebaseReady: boolean;
+  cloudSyncBusy: boolean;
+  cloudNotice: string | null;
+  onGoogleSignIn: () => Promise<void>;
+  onGoogleSignOut: () => Promise<void>;
   onAuthenticated: (
     token: string,
     session: SessionPayload,
-    invite?: ShareableMemberInvite
+    invite?: ShareableMemberInvite,
+    createdRecord?: EncryptedApartmentEnvelope | null
   ) => void;
 }
 
@@ -42,7 +57,17 @@ function suggestApartmentCode(name: string): string {
   return cleaned.length >= 3 ? cleaned : '';
 }
 
-export function AuthGate({ status, initialApartmentId, onAuthenticated }: AuthGateProps) {
+export function AuthGate({
+  status,
+  initialApartmentId,
+  firebaseUser,
+  firebaseReady,
+  cloudSyncBusy,
+  cloudNotice,
+  onGoogleSignIn,
+  onGoogleSignOut,
+  onAuthenticated,
+}: AuthGateProps) {
   const hasApartments = status.apartments.length > 0;
   const preferredId =
     (initialApartmentId && status.apartments.some((a) => a.id === initialApartmentId)
@@ -52,6 +77,9 @@ export function AuthGate({ status, initialApartmentId, onAuthenticated }: AuthGa
   const registerRef = useRef<HTMLInputElement | null>(null);
   const adminRef = useRef<HTMLInputElement | null>(null);
   const memberRef = useRef<HTMLInputElement | null>(null);
+
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [googleErr, setGoogleErr] = useState<string | null>(null);
 
   // ---------- Section 1: Register Apartment ----------
   const [buildingName, setBuildingName] = useState('');
@@ -132,29 +160,77 @@ export function AuthGate({ status, initialApartmentId, onAuthenticated }: AuthGa
     }
   }
 
+  async function handleGoogleClick() {
+    setGoogleErr(null);
+    setGoogleBusy(true);
+    try {
+      await onGoogleSignIn();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to sign in with Google.';
+      if (!msg.includes('popup-closed-by-user')) {
+        setGoogleErr(msg);
+      }
+    } finally {
+      setGoogleBusy(false);
+    }
+  }
+
   async function handleRegisterSubmit(e: React.FormEvent) {
     e.preventDefault();
     setRegisterError(null);
     setRegisterBusy(true);
     try {
+      const normalizedCode = apartmentCode.trim().toUpperCase();
+      if (firebaseUser && normalizedCode) {
+        const existingCloud = await fetchCloudApartmentRecord(normalizedCode).catch(() => null);
+        if (existingCloud) {
+          setRegisterError(
+            `Apartment code "${normalizedCode}" is already registered in cloud storage. Choose a unique code or sign in using section 02 / 03.`
+          );
+          return;
+        }
+      }
       const res = await api.registerApartment({
         buildingName: buildingName.trim(),
-        apartmentCode: apartmentCode.trim().toUpperCase(),
+        apartmentCode: normalizedCode,
         adminPassword: setupAdminPassword,
         memberPassword: setupMemberPassword,
         includeNovExpenses,
       });
-      onAuthenticated(res.token, res.session, {
-        buildingName: res.session.buildingName,
-        apartmentCode: res.session.apartmentCode,
-        memberPassword: setupMemberPassword,
-      });
+      onAuthenticated(
+        res.token,
+        res.session,
+        {
+          buildingName: res.session.buildingName,
+          apartmentCode: res.session.apartmentCode,
+          memberPassword: setupMemberPassword,
+        },
+        res.encryptedRecord
+      );
     } catch (err) {
       setRegisterError(
         err instanceof ApiError ? err.message : 'Unable to register apartment.'
       );
     } finally {
       setRegisterBusy(false);
+    }
+  }
+
+  async function resolveCloudRecordForIdentifier(
+    identifier: string,
+    selectedAptCode?: string
+  ): Promise<EncryptedApartmentEnvelope | null> {
+    if (!firebaseUser) return null;
+    try {
+      const lookupKey = selectedAptCode || identifier;
+      const fromCode = await fetchCloudApartmentRecord(lookupKey);
+      if (fromCode) return fromCode;
+      if (selectedAptCode && identifier !== selectedAptCode) {
+        return await fetchCloudApartmentRecord(identifier);
+      }
+      return null;
+    } catch {
+      return null;
     }
   }
 
@@ -168,14 +244,29 @@ export function AuthGate({ status, initialApartmentId, onAuthenticated }: AuthGa
     }
     setAdminBusy(true);
     try {
+      const selectedApt = !adminManualCode
+        ? status.apartments.find((a) => a.id === adminAptId)
+        : undefined;
+      const cloudRecord = await resolveCloudRecordForIdentifier(identifier, selectedApt?.code);
       const res = await api.login({
-        apartmentIdentifier: identifier,
+        apartmentIdentifier: cloudRecord?.id || identifier,
         role: 'admin',
         password: adminPassword,
+        cloudRecord,
       });
       onAuthenticated(res.token, res.session);
     } catch (err) {
-      setAdminError(err instanceof ApiError ? err.message : 'Admin sign-in failed.');
+      if (err instanceof ApiError) {
+        if (!firebaseUser && err.status === 401 && err.message.includes('not found')) {
+          setAdminError(
+            'Apartment not found on this server yet. Click "Continue with Google" above to load your cloud-saved apartments.'
+          );
+        } else {
+          setAdminError(err.message);
+        }
+      } else {
+        setAdminError('Admin sign-in failed.');
+      }
     } finally {
       setAdminBusy(false);
     }
@@ -191,14 +282,29 @@ export function AuthGate({ status, initialApartmentId, onAuthenticated }: AuthGa
     }
     setMemberBusy(true);
     try {
+      const selectedApt = !memberManualCode
+        ? status.apartments.find((a) => a.id === memberAptId)
+        : undefined;
+      const cloudRecord = await resolveCloudRecordForIdentifier(identifier, selectedApt?.code);
       const res = await api.login({
-        apartmentIdentifier: identifier,
+        apartmentIdentifier: cloudRecord?.id || identifier,
         role: 'member',
         password: memberPasscode,
+        cloudRecord,
       });
       onAuthenticated(res.token, res.session);
     } catch (err) {
-      setMemberError(err instanceof ApiError ? err.message : 'Member sign-in failed.');
+      if (err instanceof ApiError) {
+        if (!firebaseUser && err.status === 401 && err.message.includes('not found')) {
+          setMemberError(
+            'Apartment not found locally. Click "Continue with Google" above to load saved apartments from cloud storage.'
+          );
+        } else {
+          setMemberError(err.message);
+        }
+      } else {
+        setMemberError('Member sign-in failed.');
+      }
     } finally {
       setMemberBusy(false);
     }
@@ -268,14 +374,80 @@ export function AuthGate({ status, initialApartmentId, onAuthenticated }: AuthGa
           </div>
           <div className="text-xs font-mono text-slate-300 tabular-nums shrink-0">
             {status.apartments.length}{' '}
-            {status.apartments.length === 1 ? 'Apartment' : 'Apartments'} Registered · AES-256-GCM
+            {status.apartments.length === 1 ? 'Apartment' : 'Apartments'} Saved · AES-256-GCM
             Encrypted
           </div>
         </div>
       </section>
 
-      {/* Three Dedicated Home Page Sections */}
+      {/* Main Content */}
       <main className="flex-1 px-6 lg:px-10 py-8 lg:py-10 space-y-6">
+        {/* Cloud Account Sync Bar */}
+        {firebaseReady && (
+          <section
+            aria-label="Cloud Storage Account"
+            className="max-w-7xl mx-auto bg-white border border-slate-200 rounded-lg px-5 py-4 flex flex-wrap items-center justify-between gap-4"
+          >
+            <div className="flex items-start gap-3 min-w-0">
+              <Cloud className="w-4 h-4 text-[#1B365D] shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                {firebaseUser ? (
+                  <>
+                    <div className="text-sm font-semibold text-slate-900 truncate">
+                      Cloud Sync Active · {firebaseUser.email}
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      {cloudSyncBusy
+                        ? 'Syncing encrypted apartments with cloud storage...'
+                        : cloudNotice ||
+                          'Your registered apartments are encrypted and synced across browsers and devices.'}
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-sm font-semibold text-slate-900">
+                      Sign in with Google to access saved apartments from any browser
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      Connect your Google account to load cloud-saved apartments and keep all
+                      encrypted updates synced across devices.
+                    </p>
+                  </>
+                )}
+                {googleErr && (
+                  <p className="mt-1 text-xs text-red-700" role="alert">
+                    {googleErr}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="shrink-0">
+              {firebaseUser ? (
+                <button
+                  type="button"
+                  onClick={() => void onGoogleSignOut()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 bg-white hover:bg-slate-50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <LogOut className="w-3.5 h-3.5 shrink-0" />
+                  <span>Sign Out Google</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={googleBusy}
+                  onClick={() => void handleGoogleClick()}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#1B365D] hover:bg-[#142A4A] disabled:opacity-60 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Cloud className="w-3.5 h-3.5 shrink-0" />
+                  <span>{googleBusy ? 'Connecting...' : 'Continue with Google'}</span>
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* Saved Apartments Quick-Access Directory */}
         {hasApartments && (
           <section
             aria-label="Saved Apartments"
@@ -292,7 +464,7 @@ export function AuthGate({ status, initialApartmentId, onAuthenticated }: AuthGa
                 </p>
               </div>
               <span className="text-xs font-mono text-slate-500">
-                Encrypted &amp; Saved on Server
+                {firebaseUser ? 'Encrypted · Cloud & Server Synced' : 'Encrypted on Server'}
               </span>
             </div>
             <div className="mt-3 divide-y divide-slate-100">
@@ -329,458 +501,457 @@ export function AuthGate({ status, initialApartmentId, onAuthenticated }: AuthGa
           </section>
         )}
 
+        {/* Three Dedicated Home Page Sections */}
         <div className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
           {/* SECTION 1: REGISTER APARTMENT */}
           <section
             id="section-register"
-            className="bg-white border border-slate-200 rounded-lg p-6 lg:p-7 flex flex-col justify-between"
+            className="bg-white border border-slate-200 rounded-lg p-6 lg:p-7 flex flex-col"
           >
-            <div>
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#1B365D]">
-                <Building2 className="w-4 h-4 shrink-0" />
-                <span>01. New Building Setup</span>
-              </div>
-              <h2 className="mt-2 text-xl font-bold text-slate-900">
-                Register Apartment
-              </h2>
-              <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
-                Create a private, encrypted ledger for your apartment with an admin password and a
-                shared member passcode.
-              </p>
-
-              <form
-                id="form-register-apartment"
-                onSubmit={handleRegisterSubmit}
-                className="mt-6 space-y-4"
-              >
-                <div>
-                  <label
-                    htmlFor="reg-building-name"
-                    className="block text-xs font-medium text-slate-800"
-                  >
-                    Apartment Name *
-                  </label>
-                  <input
-                    ref={registerRef}
-                    id="reg-building-name"
-                    type="text"
-                    required
-                    maxLength={120}
-                    value={buildingName}
-                    onChange={(e) => handleBuildingNameChange(e.target.value)}
-                    placeholder="e.g. Green View Residency"
-                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
-                  />
+            <form
+              id="form-register-apartment"
+              onSubmit={handleRegisterSubmit}
+              className="flex-1 flex flex-col justify-between"
+            >
+              <div>
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#1B365D]">
+                  <Building2 className="w-4 h-4 shrink-0" />
+                  <span>01. New Building Setup</span>
                 </div>
+                <h2 className="mt-2 text-xl font-bold text-slate-900">Register Apartment</h2>
+                <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
+                  Create a private, encrypted ledger for your apartment with an admin password and
+                  a shared member passcode.
+                </p>
 
-                <div>
-                  <label
-                    htmlFor="reg-apartment-code"
-                    className="block text-xs font-medium text-slate-800"
-                  >
-                    Apartment Access Code *
-                  </label>
-                  <input
-                    id="reg-apartment-code"
-                    type="text"
-                    required
-                    minLength={3}
-                    maxLength={24}
-                    value={apartmentCode}
-                    onChange={(e) => {
-                      setCodeEditedManually(true);
-                      setApartmentCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''));
-                    }}
-                    placeholder="e.g. GREENVIEW"
-                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-mono uppercase text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="reg-admin-pw"
-                    className="block text-xs font-medium text-slate-800"
-                  >
-                    Admin Password * (8+ chars)
-                  </label>
-                  <div className="mt-1 relative">
-                    <input
-                      id="reg-admin-pw"
-                      type={showSetupPasswords ? 'text' : 'password'}
-                      required
-                      minLength={8}
-                      value={setupAdminPassword}
-                      onChange={(e) => setSetupAdminPassword(e.target.value)}
-                      placeholder="Private password for admin"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 pr-9 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowSetupPasswords((s) => !s)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
-                      aria-label={showSetupPasswords ? 'Hide passwords' : 'Show passwords'}
-                    >
-                      {showSetupPasswords ? (
-                        <EyeOff className="w-4 h-4" />
-                      ) : (
-                        <Eye className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between gap-2">
+                <div className="mt-6 space-y-4">
+                  <div>
                     <label
-                      htmlFor="reg-member-pw"
+                      htmlFor="reg-building-name"
                       className="block text-xs font-medium text-slate-800"
                     >
-                      Shared Member Passcode * (6+ chars)
+                      Apartment Name *
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSetupMemberPassword(generateReadablePassword(10));
-                        setShowSetupPasswords(true);
-                      }}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-[#1B365D] hover:underline cursor-pointer"
+                    <input
+                      ref={registerRef}
+                      id="reg-building-name"
+                      type="text"
+                      required
+                      maxLength={120}
+                      value={buildingName}
+                      onChange={(e) => handleBuildingNameChange(e.target.value)}
+                      placeholder="e.g. Green View Residency"
+                      className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="reg-apartment-code"
+                      className="block text-xs font-medium text-slate-800"
                     >
-                      <RefreshCw className="w-3 h-3" />
-                      <span>Generate</span>
-                    </button>
+                      Apartment Access Code *
+                    </label>
+                    <input
+                      id="reg-apartment-code"
+                      type="text"
+                      required
+                      minLength={3}
+                      maxLength={24}
+                      value={apartmentCode}
+                      onChange={(e) => {
+                        setCodeEditedManually(true);
+                        setApartmentCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''));
+                      }}
+                      placeholder="e.g. GREENVIEW"
+                      className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-mono uppercase text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
+                    />
                   </div>
-                  <input
-                    id="reg-member-pw"
-                    type={showSetupPasswords ? 'text' : 'password'}
-                    required
-                    minLength={6}
-                    value={setupMemberPassword}
-                    onChange={(e) => setSetupMemberPassword(e.target.value)}
-                    placeholder="Passcode shared with residents"
-                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
-                  />
+
+                  <div>
+                    <label
+                      htmlFor="reg-admin-pw"
+                      className="block text-xs font-medium text-slate-800"
+                    >
+                      Admin Password * (8+ chars)
+                    </label>
+                    <div className="mt-1 relative">
+                      <input
+                        id="reg-admin-pw"
+                        type={showSetupPasswords ? 'text' : 'password'}
+                        required
+                        minLength={8}
+                        value={setupAdminPassword}
+                        onChange={(e) => setSetupAdminPassword(e.target.value)}
+                        placeholder="Private password for admin"
+                        className="w-full rounded-md border border-slate-300 px-3 py-2 pr-9 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowSetupPasswords((s) => !s)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
+                        aria-label={showSetupPasswords ? 'Hide passwords' : 'Show passwords'}
+                      >
+                        {showSetupPasswords ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="reg-member-pw"
+                        className="block text-xs font-medium text-slate-800"
+                      >
+                        Shared Member Passcode * (6+ chars)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSetupMemberPassword(generateReadablePassword(10));
+                          setShowSetupPasswords(true);
+                        }}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-[#1B365D] hover:underline cursor-pointer"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>Generate</span>
+                      </button>
+                    </div>
+                    <input
+                      id="reg-member-pw"
+                      type={showSetupPasswords ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={setupMemberPassword}
+                      onChange={(e) => setSetupMemberPassword(e.target.value)}
+                      placeholder="Passcode shared with residents"
+                      className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
+                    />
+                  </div>
+
+                  <label className="flex items-start gap-2 text-xs text-slate-600 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={includeNovExpenses}
+                      onChange={(e) => setIncludeNovExpenses(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300 text-[#1B365D] focus:ring-[#1B365D]"
+                    />
+                    <span>Preload November 2026 utility &amp; staff expense entries</span>
+                  </label>
+
+                  {registerError && (
+                    <div
+                      role="alert"
+                      className="rounded-md bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-800"
+                    >
+                      {registerError}
+                    </div>
+                  )}
                 </div>
+              </div>
 
-                <label className="flex items-start gap-2 text-xs text-slate-600 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={includeNovExpenses}
-                    onChange={(e) => setIncludeNovExpenses(e.target.checked)}
-                    className="mt-0.5 rounded border-slate-300 text-[#1B365D] focus:ring-[#1B365D]"
-                  />
-                  <span>Preload November 2026 utility &amp; staff expense entries</span>
-                </label>
-
-                {registerError && (
-                  <div
-                    role="alert"
-                    className="rounded-md bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-800"
-                  >
-                    {registerError}
-                  </div>
-                )}
-              </form>
-            </div>
-
-            <div className="mt-6 pt-4 border-t border-slate-100">
-              <button
-                type="submit"
-                form="form-register-apartment"
-                disabled={registerBusy}
-                className="w-full rounded-md bg-[#1B365D] hover:bg-[#142A4A] disabled:opacity-60 text-white font-medium text-sm py-2.5 px-4 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                {registerBusy ? 'Creating Encrypted Ledger...' : 'Register Apartment'}
-              </button>
-            </div>
+              <div className="mt-6 pt-4 border-t border-slate-100">
+                <button
+                  type="submit"
+                  disabled={registerBusy}
+                  className="w-full rounded-md bg-[#1B365D] hover:bg-[#142A4A] disabled:opacity-60 text-white font-medium text-sm py-2.5 px-4 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {registerBusy ? 'Creating Encrypted Ledger...' : 'Register Apartment'}
+                </button>
+              </div>
+            </form>
           </section>
 
           {/* SECTION 2: ADMIN ACCESS */}
           <section
             id="section-admin"
-            className="bg-white border border-slate-200 rounded-lg p-6 lg:p-7 flex flex-col justify-between"
+            className="bg-white border border-slate-200 rounded-lg p-6 lg:p-7 flex flex-col"
           >
-            <div>
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-                <KeyRound className="w-4 h-4 shrink-0" />
-                <span>02. Committee Management</span>
-              </div>
-              <h2 className="mt-2 text-xl font-bold text-slate-900">
-                Admin Access
-              </h2>
-              <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
-                Manage flats, owners, tenants, monthly Rs. 2,000 payment status, utility expenses,
-                and shared member passcodes.
-              </p>
+            <form
+              id="form-admin-login"
+              onSubmit={handleAdminLogin}
+              className="flex-1 flex flex-col justify-between"
+            >
+              <div>
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                  <KeyRound className="w-4 h-4 shrink-0" />
+                  <span>02. Committee Management</span>
+                </div>
+                <h2 className="mt-2 text-xl font-bold text-slate-900">Admin Access</h2>
+                <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
+                  Manage flats, owners, tenants, monthly Rs. 2,000 payment status, utility
+                  expenses, corpus funds, and shared member passcodes.
+                </p>
 
-              <form
-                id="form-admin-login"
-                onSubmit={handleAdminLogin}
-                className="mt-6 space-y-4"
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <label
-                      htmlFor="admin-apartment-input"
-                      className="block text-xs font-medium text-slate-800"
-                    >
-                      Select Apartment *
-                    </label>
-                    {hasApartments && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAdminManualCode((v) => !v);
-                          setAdminError(null);
-                        }}
-                        className="text-xs font-medium text-[#1B365D] hover:underline cursor-pointer"
+                <div className="mt-6 space-y-4">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="admin-apartment-input"
+                        className="block text-xs font-medium text-slate-800"
                       >
-                        {adminManualCode ? 'Choose from list' : 'Enter code'}
-                      </button>
+                        Select Apartment *
+                      </label>
+                      {hasApartments && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAdminManualCode((v) => !v);
+                            setAdminError(null);
+                          }}
+                          className="text-xs font-medium text-[#1B365D] hover:underline cursor-pointer"
+                        >
+                          {adminManualCode ? 'Choose from list' : 'Enter code'}
+                        </button>
+                      )}
+                    </div>
+
+                    {adminManualCode || !hasApartments ? (
+                      <input
+                        ref={adminRef}
+                        id="admin-apartment-input"
+                        type="text"
+                        required
+                        value={adminAptCode}
+                        onChange={(e) => setAdminAptCode(e.target.value)}
+                        placeholder="Enter apartment code or name"
+                        className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
+                      />
+                    ) : (
+                      <select
+                        id="admin-apartment-input"
+                        value={adminAptId}
+                        onChange={(e) => setAdminAptId(e.target.value)}
+                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
+                      >
+                        {status.apartments.map((apt) => (
+                          <option key={apt.id} value={apt.id}>
+                            {apt.buildingName} ({apt.code})
+                          </option>
+                        ))}
+                      </select>
                     )}
                   </div>
 
-                  {adminManualCode || !hasApartments ? (
-                    <input
-                      ref={adminRef}
-                      id="admin-apartment-input"
-                      type="text"
-                      required
-                      value={adminAptCode}
-                      onChange={(e) => setAdminAptCode(e.target.value)}
-                      placeholder="Enter apartment code or name"
-                      className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
-                    />
-                  ) : (
-                    <select
-                      id="admin-apartment-input"
-                      value={adminAptId}
-                      onChange={(e) => setAdminAptId(e.target.value)}
-                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
+                  <div>
+                    <label
+                      htmlFor="admin-password-input"
+                      className="block text-xs font-medium text-slate-800"
                     >
-                      {status.apartments.map((apt) => (
-                        <option key={apt.id} value={apt.id}>
-                          {apt.buildingName} ({apt.code})
-                        </option>
-                      ))}
-                    </select>
+                      Admin Password *
+                    </label>
+                    <div className="mt-1 relative">
+                      <input
+                        ref={!adminManualCode && hasApartments ? adminRef : undefined}
+                        id="admin-password-input"
+                        type={showAdminPassword ? 'text' : 'password'}
+                        required
+                        value={adminPassword}
+                        onChange={(e) => setAdminPassword(e.target.value)}
+                        placeholder="Enter apartment admin password"
+                        className="w-full rounded-md border border-slate-300 px-3 py-2 pr-9 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAdminPassword((s) => !s)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
+                        aria-label={showAdminPassword ? 'Hide admin password' : 'Show admin password'}
+                      >
+                        {showAdminPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {!hasApartments && (
+                    <p className="text-xs text-slate-500">
+                      {firebaseUser
+                        ? 'No saved apartments found for this account yet. Use 01. Register Apartment or enter an existing apartment code.'
+                        : 'Sign in with Google above to load your cloud-saved apartments, or register a new apartment in section 01.'}
+                    </p>
+                  )}
+
+                  <div className="pt-2 text-xs text-slate-500 space-y-1">
+                    <div>Full permissions for this apartment:</div>
+                    <div>· Add, modify, remove, and delete flats &amp; residents</div>
+                    <div>· Mark monthly payments Paid or Pending</div>
+                    <div>· Manage utility costs, corpus funds &amp; passcodes</div>
+                  </div>
+
+                  {adminError && (
+                    <div
+                      role="alert"
+                      className="rounded-md bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-800"
+                    >
+                      {adminError}
+                    </div>
                   )}
                 </div>
+              </div>
 
-                <div>
-                  <label
-                    htmlFor="admin-password-input"
-                    className="block text-xs font-medium text-slate-800"
-                  >
-                    Admin Password *
-                  </label>
-                  <div className="mt-1 relative">
-                    <input
-                      ref={!adminManualCode && hasApartments ? adminRef : undefined}
-                      id="admin-password-input"
-                      type={showAdminPassword ? 'text' : 'password'}
-                      required
-                      value={adminPassword}
-                      onChange={(e) => setAdminPassword(e.target.value)}
-                      placeholder="Enter apartment admin password"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 pr-9 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowAdminPassword((s) => !s)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
-                      aria-label={showAdminPassword ? 'Hide admin password' : 'Show admin password'}
-                    >
-                      {showAdminPassword ? (
-                        <EyeOff className="w-4 h-4" />
-                      ) : (
-                        <Eye className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                {!hasApartments && (
-                  <p className="text-xs text-slate-500">
-                    No apartment registered yet. Use <strong>01. Register Apartment</strong> first
-                    to create your building and admin password.
-                  </p>
-                )}
-
-                <div className="pt-2 text-xs text-slate-500 space-y-1">
-                  <div>Full permissions for this apartment:</div>
-                  <div>· Add, modify, remove, and delete flats &amp; residents</div>
-                  <div>· Mark monthly payments Paid or Pending</div>
-                  <div>· Manage utility costs &amp; rotate shared member passcode</div>
-                </div>
-
-                {adminError && (
-                  <div
-                    role="alert"
-                    className="rounded-md bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-800"
-                  >
-                    {adminError}
-                  </div>
-                )}
-              </form>
-            </div>
-
-            <div className="mt-6 pt-4 border-t border-slate-100">
-              <button
-                type="submit"
-                form="form-admin-login"
-                disabled={adminBusy}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-md bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-medium text-sm py-2.5 px-4 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Lock className="w-4 h-4 shrink-0" />
-                <span>{adminBusy ? 'Verifying...' : 'Sign In as Admin'}</span>
-              </button>
-            </div>
+              <div className="mt-6 pt-4 border-t border-slate-100">
+                <button
+                  type="submit"
+                  disabled={adminBusy}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-md bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-medium text-sm py-2.5 px-4 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Lock className="w-4 h-4 shrink-0" />
+                  <span>{adminBusy ? 'Verifying...' : 'Sign In as Admin'}</span>
+                </button>
+              </div>
+            </form>
           </section>
 
           {/* SECTION 3: SHARED MEMBER ACCESS */}
           <section
             id="section-member"
-            className="bg-white border border-slate-200 rounded-lg p-6 lg:p-7 flex flex-col justify-between"
+            className="bg-white border border-slate-200 rounded-lg p-6 lg:p-7 flex flex-col"
           >
-            <div>
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-                <Users className="w-4 h-4 shrink-0" />
-                <span>03. Resident Transparency</span>
-              </div>
-              <h2 className="mt-2 text-xl font-bold text-slate-900">
-                Shared Member View
-              </h2>
-              <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
-                Owners and tenants can view all monthly collections, building expenses, unit
-                ledgers, and export statements using the shared passcode.
-              </p>
+            <form
+              id="form-member-login"
+              onSubmit={handleMemberLogin}
+              className="flex-1 flex flex-col justify-between"
+            >
+              <div>
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                  <Users className="w-4 h-4 shrink-0" />
+                  <span>03. Resident Transparency</span>
+                </div>
+                <h2 className="mt-2 text-xl font-bold text-slate-900">Shared Member View</h2>
+                <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
+                  Owners and tenants can view all monthly collections, building expenses, corpus
+                  fund entries, unit ledgers, and export statements using the shared passcode.
+                </p>
 
-              <form
-                id="form-member-login"
-                onSubmit={handleMemberLogin}
-                className="mt-6 space-y-4"
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <label
-                      htmlFor="member-apartment-input"
-                      className="block text-xs font-medium text-slate-800"
-                    >
-                      Select Apartment *
-                    </label>
-                    {hasApartments && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMemberManualCode((v) => !v);
-                          setMemberError(null);
-                        }}
-                        className="text-xs font-medium text-[#1B365D] hover:underline cursor-pointer"
+                <div className="mt-6 space-y-4">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="member-apartment-input"
+                        className="block text-xs font-medium text-slate-800"
                       >
-                        {memberManualCode ? 'Choose from list' : 'Enter code'}
-                      </button>
+                        Select Apartment *
+                      </label>
+                      {hasApartments && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMemberManualCode((v) => !v);
+                            setMemberError(null);
+                          }}
+                          className="text-xs font-medium text-[#1B365D] hover:underline cursor-pointer"
+                        >
+                          {memberManualCode ? 'Choose from list' : 'Enter code'}
+                        </button>
+                      )}
+                    </div>
+
+                    {memberManualCode || !hasApartments ? (
+                      <input
+                        ref={memberRef}
+                        id="member-apartment-input"
+                        type="text"
+                        required
+                        value={memberAptCode}
+                        onChange={(e) => setMemberAptCode(e.target.value)}
+                        placeholder="Enter apartment code given by admin"
+                        className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
+                      />
+                    ) : (
+                      <select
+                        id="member-apartment-input"
+                        value={memberAptId}
+                        onChange={(e) => setMemberAptId(e.target.value)}
+                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
+                      >
+                        {status.apartments.map((apt) => (
+                          <option key={apt.id} value={apt.id}>
+                            {apt.buildingName} ({apt.code})
+                          </option>
+                        ))}
+                      </select>
                     )}
                   </div>
 
-                  {memberManualCode || !hasApartments ? (
-                    <input
-                      ref={memberRef}
-                      id="member-apartment-input"
-                      type="text"
-                      required
-                      value={memberAptCode}
-                      onChange={(e) => setMemberAptCode(e.target.value)}
-                      placeholder="Enter apartment code given by admin"
-                      className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
-                    />
-                  ) : (
-                    <select
-                      id="member-apartment-input"
-                      value={memberAptId}
-                      onChange={(e) => setMemberAptId(e.target.value)}
-                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
+                  <div>
+                    <label
+                      htmlFor="member-passcode-input"
+                      className="block text-xs font-medium text-slate-800"
                     >
-                      {status.apartments.map((apt) => (
-                        <option key={apt.id} value={apt.id}>
-                          {apt.buildingName} ({apt.code})
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="member-passcode-input"
-                    className="block text-xs font-medium text-slate-800"
-                  >
-                    Shared Member Passcode *
-                  </label>
-                  <div className="mt-1 relative">
-                    <input
-                      ref={!memberManualCode && hasApartments ? memberRef : undefined}
-                      id="member-passcode-input"
-                      type={showMemberPasscode ? 'text' : 'password'}
-                      required
-                      value={memberPasscode}
-                      onChange={(e) => setMemberPasscode(e.target.value)}
-                      placeholder="Enter shared passcode from admin"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 pr-9 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowMemberPasscode((s) => !s)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
-                      aria-label={
-                        showMemberPasscode ? 'Hide shared passcode' : 'Show shared passcode'
-                      }
-                    >
-                      {showMemberPasscode ? (
-                        <EyeOff className="w-4 h-4" />
-                      ) : (
-                        <Eye className="w-4 h-4" />
-                      )}
-                    </button>
+                      Shared Member Passcode *
+                    </label>
+                    <div className="mt-1 relative">
+                      <input
+                        ref={!memberManualCode && hasApartments ? memberRef : undefined}
+                        id="member-passcode-input"
+                        type={showMemberPasscode ? 'text' : 'password'}
+                        required
+                        value={memberPasscode}
+                        onChange={(e) => setMemberPasscode(e.target.value)}
+                        placeholder="Enter shared passcode from admin"
+                        className="w-full rounded-md border border-slate-300 px-3 py-2 pr-9 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowMemberPasscode((s) => !s)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
+                        aria-label={
+                          showMemberPasscode ? 'Hide shared passcode' : 'Show shared passcode'
+                        }
+                      >
+                        {showMemberPasscode ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
                   </div>
-                </div>
 
-                {!memberManualCode &&
-                  selectedMemberApt &&
-                  !selectedMemberApt.memberPasswordConfigured && (
-                    <div className="rounded-md bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900">
-                      This apartment does not have a shared passcode configured yet.
+                  {!memberManualCode &&
+                    selectedMemberApt &&
+                    !selectedMemberApt.memberPasswordConfigured && (
+                      <div className="rounded-md bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900">
+                        This apartment does not have a shared passcode configured yet.
+                      </div>
+                    )}
+
+                  <div className="pt-2 text-xs text-slate-500 space-y-1">
+                    <div>Included in Member View (read-only):</div>
+                    <div>· Monthly Maintenance Sheet &amp; corpus balance</div>
+                    <div>· Flat-by-flat Paid / Pending status &amp; unit ledgers</div>
+                    <div>· Export monthly CSV &amp; printable PDF statements</div>
+                  </div>
+
+                  {memberError && (
+                    <div
+                      role="alert"
+                      className="rounded-md bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-800"
+                    >
+                      {memberError}
                     </div>
                   )}
-
-                <div className="pt-2 text-xs text-slate-500 space-y-1">
-                  <div>Included in Member View (read-only):</div>
-                  <div>· Monthly Maintenance Sheet &amp; corpus balance</div>
-                  <div>· Flat-by-flat Paid / Pending status &amp; unit ledgers</div>
-                  <div>· Export monthly CSV &amp; printable PDF statements</div>
                 </div>
+              </div>
 
-                {memberError && (
-                  <div
-                    role="alert"
-                    className="rounded-md bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-800"
-                  >
-                    {memberError}
-                  </div>
-                )}
-              </form>
-            </div>
-
-            <div className="mt-6 pt-4 border-t border-slate-100">
-              <button
-                type="submit"
-                form="form-member-login"
-                disabled={memberBusy}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-md border border-[#1B365D] bg-white hover:bg-[#EFF6FF] disabled:opacity-60 text-[#1B365D] font-semibold text-sm py-2.5 px-4 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Users className="w-4 h-4 shrink-0" />
-                <span>{memberBusy ? 'Verifying...' : 'View Apartment Ledger'}</span>
-              </button>
-            </div>
+              <div className="mt-6 pt-4 border-t border-slate-100">
+                <button
+                  type="submit"
+                  disabled={memberBusy}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-md border border-[#1B365D] bg-white hover:bg-[#EFF6FF] disabled:opacity-60 text-[#1B365D] font-semibold text-sm py-2.5 px-4 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Users className="w-4 h-4 shrink-0" />
+                  <span>{memberBusy ? 'Verifying...' : 'View Apartment Ledger'}</span>
+                </button>
+              </div>
+            </form>
           </section>
         </div>
       </main>
@@ -790,8 +961,8 @@ export function AuthGate({ status, initialApartmentId, onAuthenticated }: AuthGa
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
           <span>NivasLedger · Encrypted Apartment Expense &amp; Maintenance Ledger</span>
           <span>
-            AES-256-GCM Encrypted Backend · Isolated Per-Apartment Sessions · Salted Scrypt
-            Passcodes
+            AES-256-GCM Encrypted Cloud &amp; Server Vault · Isolated Per-Apartment Sessions ·
+            Salted Scrypt Passcodes
           </span>
         </div>
       </footer>

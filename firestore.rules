@@ -1,0 +1,287 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Shared Security Primitives ----------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCode(code) {
+      return code is string && code.size() >= 3 && code.size() <= 24 && code.matches('^[A-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'guntupalliravikumar1@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidWrappedDek(dek) {
+      return dek is map
+        && dek.keys().hasAll(['algorithm', 'pepperMode', 'salt', 'iv', 'tag', 'ciphertext'])
+        && dek.keys().hasOnly(['algorithm', 'pepperMode', 'salt', 'iv', 'tag', 'ciphertext'])
+        && dek.algorithm == 'aes-256-gcm'
+        && (dek.pepperMode == 'none' || dek.pepperMode == 'env')
+        && dek.salt is string && dek.salt.size() >= 16 && dek.salt.size() <= 128
+        && dek.iv is string && dek.iv.size() >= 16 && dek.iv.size() <= 64
+        && dek.tag is string && dek.tag.size() >= 16 && dek.tag.size() <= 64
+        && dek.ciphertext is string && dek.ciphertext.size() >= 32 && dek.ciphertext.size() <= 256;
+    }
+
+    function isValidEncryptedLedger(ledger) {
+      return ledger is map
+        && ledger.keys().hasAll(['algorithm', 'iv', 'tag', 'ciphertext', 'updatedAt'])
+        && ledger.keys().hasOnly(['algorithm', 'iv', 'tag', 'ciphertext', 'updatedAt'])
+        && ledger.algorithm == 'aes-256-gcm'
+        && ledger.iv is string && ledger.iv.size() >= 16 && ledger.iv.size() <= 64
+        && ledger.tag is string && ledger.tag.size() >= 16 && ledger.tag.size() <= 64
+        && ledger.ciphertext is string && ledger.ciphertext.size() >= 2 && ledger.ciphertext.size() <= 750000
+        && ledger.updatedAt is string && ledger.updatedAt.size() >= 10 && ledger.updatedAt.size() <= 40;
+    }
+
+    function isValidAuthBlock(authBlock) {
+      return authBlock is map
+        && authBlock.keys().hasAll([
+          'adminPasswordHash',
+          'memberPasswordHash',
+          'adminPasswordUpdatedAt',
+          'memberPasswordUpdatedAt',
+          'adminTokenVersion',
+          'memberTokenVersion'
+        ])
+        && authBlock.keys().hasOnly([
+          'adminPasswordHash',
+          'memberPasswordHash',
+          'adminPasswordUpdatedAt',
+          'memberPasswordUpdatedAt',
+          'adminTokenVersion',
+          'memberTokenVersion'
+        ])
+        && authBlock.adminPasswordHash is string && authBlock.adminPasswordHash.size() >= 20 && authBlock.adminPasswordHash.size() <= 300
+        && authBlock.memberPasswordHash is string && authBlock.memberPasswordHash.size() >= 20 && authBlock.memberPasswordHash.size() <= 300
+        && authBlock.adminPasswordUpdatedAt is string && authBlock.adminPasswordUpdatedAt.size() >= 10 && authBlock.adminPasswordUpdatedAt.size() <= 40
+        && authBlock.memberPasswordUpdatedAt is string && authBlock.memberPasswordUpdatedAt.size() >= 10 && authBlock.memberPasswordUpdatedAt.size() <= 40
+        && authBlock.adminTokenVersion is int && authBlock.adminTokenVersion >= 1 && authBlock.adminTokenVersion <= 100000
+        && authBlock.memberTokenVersion is int && authBlock.memberTokenVersion >= 1 && authBlock.memberTokenVersion <= 100000;
+    }
+
+    function isValidApartmentCode(data) {
+      return data.keys().hasAll([
+          'apartmentId',
+          'code',
+          'buildingName',
+          'ownerUid',
+          'memberPasswordConfigured',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'apartmentId',
+          'code',
+          'buildingName',
+          'ownerUid',
+          'memberPasswordConfigured',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.apartmentId) && data.apartmentId.size() >= 4 && data.apartmentId.size() <= 64
+        && isValidCode(data.code)
+        && data.buildingName is string && data.buildingName.size() >= 1 && data.buildingName.size() <= 120
+        && isValidId(data.ownerUid)
+        && data.memberPasswordConfigured is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidApartmentVault(data) {
+      return data.keys().hasAll([
+          'id',
+          'code',
+          'buildingName',
+          'ownerUid',
+          'createdAtIso',
+          'auth',
+          'wrappedDekAdmin',
+          'wrappedDekMember',
+          'encryptedLedger',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'code',
+          'buildingName',
+          'ownerUid',
+          'createdAtIso',
+          'auth',
+          'wrappedDekAdmin',
+          'wrappedDekMember',
+          'encryptedLedger',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id) && data.id.size() >= 4 && data.id.size() <= 64
+        && isValidCode(data.code)
+        && data.buildingName is string && data.buildingName.size() >= 1 && data.buildingName.size() <= 120
+        && isValidId(data.ownerUid)
+        && data.createdAtIso is string && data.createdAtIso.size() >= 10 && data.createdAtIso.size() <= 40
+        && isValidAuthBlock(data.auth)
+        && isValidWrappedDek(data.wrappedDekAdmin)
+        && isValidWrappedDek(data.wrappedDekMember)
+        && isValidEncryptedLedger(data.encryptedLedger)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminDoc(data) {
+      return data.keys().hasAll(['uid', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'createdAt'])
+        && isValidId(data.uid)
+        && data.createdAt is timestamp;
+    }
+
+    // ---------- Collection: /apartmentCodes/{code} ----------
+    match /apartmentCodes/{code} {
+      // Single-document lookup by exact apartment code for verified users (contains no PII)
+      allow get: if isVerifiedUser() && isValidCode(code);
+
+      // Scoped list: only apartments created by the signed-in user (or bootstrapped admin)
+      allow list: if isVerifiedUser() && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+
+      // Atomic create paired with /apartmentVaults/{apartmentId}
+      allow create: if isVerifiedUser()
+        && isValidCode(code)
+        && isValidApartmentCode(incoming())
+        && incoming().code == code
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/apartmentVaults/$(incoming().apartmentId));
+
+      // Action-based update: rename building or toggle member password status
+      allow update: if isVerifiedUser()
+        && isValidCode(code)
+        && isValidApartmentCode(incoming())
+        && incoming().code == existing().code
+        && incoming().apartmentId == existing().apartmentId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            existing().ownerUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'buildingName',
+              'memberPasswordConfigured',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidCode(code)
+        && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    // ---------- Collection: /apartmentVaults/{apartmentId} ----------
+    match /apartmentVaults/{apartmentId} {
+      // Single-document get by exact apartmentId for verified users to unlock with admin/member password.
+      // Payload contains zero plaintext PII (all flat/resident/ledger data is AES-256-GCM ciphertext).
+      allow get: if isVerifiedUser() && isValidId(apartmentId);
+
+      // Scoped list strictly bound to ownerUid or admin
+      allow list: if isVerifiedUser() && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+
+      // Atomic create paired with /apartmentCodes/{code}
+      allow create: if isVerifiedUser()
+        && isValidId(apartmentId)
+        && isValidApartmentVault(incoming())
+        && incoming().id == apartmentId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/apartmentCodes/$(incoming().code));
+
+      // Action-based update: ledger encryption write OR password rotation
+      allow update: if isVerifiedUser()
+        && isValidId(apartmentId)
+        && isValidApartmentVault(incoming())
+        && incoming().id == existing().id
+        && incoming().code == existing().code
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdAtIso == existing().createdAtIso
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            existing().ownerUid == request.auth.uid && (
+              // Action 1: Ledger & building settings update
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'buildingName',
+                'encryptedLedger',
+                'updatedAt'
+              ])
+              ||
+              // Action 2: Password rotation & DEK re-wrapping
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'auth',
+                'wrappedDekAdmin',
+                'wrappedDekMember',
+                'encryptedLedger',
+                'updatedAt'
+              ])
+            )
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(apartmentId)
+        && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    // ---------- Collection: /admins/{userId} ----------
+    match /admins/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (
+        request.auth.uid == userId || isAdmin()
+      );
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(userId)
+        && isValidAdminDoc(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isBootstrappedAdmin() && isValidId(userId);
+    }
+  }
+}

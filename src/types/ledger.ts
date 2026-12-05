@@ -162,3 +162,40 @@ export interface SessionPayload {
   issuedAt: number;
   expiresAt: number;
 }
+
+export interface WrappedKeyEnvelope {
+  algorithm: 'aes-256-gcm';
+  pepperMode: 'env' | 'none';
+  salt: string;
+  iv: string;
+  tag: string;
+  ciphertext: string;
+}
+
+export interface EncryptedLedgerEnvelope {
+  algorithm: 'aes-256-gcm';
+  iv: string;
+  tag: string;
+  ciphertext: string;
+  updatedAt: string;
+}
+
+export interface AuthEnvelopeBlock {
+  adminPasswordHash: string | null;
+  memberPasswordHash: string | null;
+  adminPasswordUpdatedAt: string | null;
+  memberPasswordUpdatedAt: string | null;
+  adminTokenVersion: number;
+  memberTokenVersion: number;
+}
+
+export interface EncryptedApartmentEnvelope {
+  id: string;
+  code: string;
+  buildingName: string;
+  createdAt: string;
+  auth: AuthEnvelopeBlock;
+  wrappedDekAdmin: WrappedKeyEnvelope | null;
+  wrappedDekMember: WrappedKeyEnvelope | null;
+  encryptedLedger: EncryptedLedgerEnvelope;
+}

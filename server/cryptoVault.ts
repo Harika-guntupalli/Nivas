@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   ApartmentSummary,
+  EncryptedApartmentEnvelope,
   LedgerDataset,
   SecurityMetadata,
   SessionPayload,
@@ -521,6 +522,112 @@ export class EncryptedLedgerVault {
           apt.code.toLowerCase() === lower || apt.buildingName.toLowerCase() === lower
       ) ?? null
     );
+  }
+
+  public exportEncryptedRecord(apartmentId: string): EncryptedApartmentEnvelope | null {
+    const stored = this.storedApartments[apartmentId];
+    if (!stored) return null;
+    return {
+      id: stored.id,
+      code: stored.code,
+      buildingName: stored.buildingName,
+      createdAt: stored.createdAt,
+      auth: stored.auth,
+      wrappedDekAdmin: stored.wrappedDekAdmin,
+      wrappedDekMember: stored.wrappedDekMember,
+      encryptedLedger: stored.encryptedLedger,
+    };
+  }
+
+  public listEncryptedRecords(): EncryptedApartmentEnvelope[] {
+    return Object.values(this.storedApartments)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((stored) => ({
+        id: stored.id,
+        code: stored.code,
+        buildingName: stored.buildingName,
+        createdAt: stored.createdAt,
+        auth: stored.auth,
+        wrappedDekAdmin: stored.wrappedDekAdmin,
+        wrappedDekMember: stored.wrappedDekMember,
+        encryptedLedger: stored.encryptedLedger,
+      }));
+  }
+
+  public hydrateEncryptedRecord(raw: unknown): boolean {
+    if (!raw || typeof raw !== 'object') return false;
+    const rec = raw as Partial<EncryptedApartmentEnvelope>;
+    if (
+      typeof rec.id !== 'string' ||
+      !/^[a-zA-Z0-9_-]{4,64}$/.test(rec.id) ||
+      typeof rec.code !== 'string' ||
+      !/^[A-Z0-9_-]{3,24}$/.test(rec.code.toUpperCase()) ||
+      typeof rec.buildingName !== 'string' ||
+      !rec.buildingName.trim() ||
+      !rec.auth ||
+      typeof rec.auth !== 'object' ||
+      !rec.encryptedLedger ||
+      typeof rec.encryptedLedger !== 'object' ||
+      rec.encryptedLedger.algorithm !== 'aes-256-gcm' ||
+      typeof rec.encryptedLedger.iv !== 'string' ||
+      typeof rec.encryptedLedger.tag !== 'string' ||
+      typeof rec.encryptedLedger.ciphertext !== 'string'
+    ) {
+      return false;
+    }
+
+    const existing = this.storedApartments[rec.id];
+    const incomingUpdated = rec.encryptedLedger.updatedAt || '';
+    const existingUpdated = existing?.encryptedLedger.updatedAt || '';
+    const incomingPwTime =
+      (rec.auth.adminPasswordUpdatedAt || '') > (rec.auth.memberPasswordUpdatedAt || '')
+        ? rec.auth.adminPasswordUpdatedAt || ''
+        : rec.auth.memberPasswordUpdatedAt || '';
+    const existingPwTime = existing
+      ? (existing.auth.adminPasswordUpdatedAt || '') >
+        (existing.auth.memberPasswordUpdatedAt || '')
+        ? existing.auth.adminPasswordUpdatedAt || ''
+        : existing.auth.memberPasswordUpdatedAt || ''
+      : '';
+
+    const shouldReplace =
+      !existing ||
+      incomingUpdated > existingUpdated ||
+      incomingPwTime > existingPwTime;
+
+    if (!shouldReplace) return true;
+
+    const normalizedCode = rec.code.trim().toUpperCase();
+    const stored: StoredApartmentRecord = {
+      id: rec.id,
+      code: normalizedCode,
+      buildingName: rec.buildingName.trim().slice(0, 120),
+      createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : new Date().toISOString(),
+      auth: {
+        adminPasswordHash: rec.auth.adminPasswordHash ?? null,
+        memberPasswordHash: rec.auth.memberPasswordHash ?? null,
+        adminPasswordUpdatedAt: rec.auth.adminPasswordUpdatedAt ?? null,
+        memberPasswordUpdatedAt: rec.auth.memberPasswordUpdatedAt ?? null,
+        adminTokenVersion: Number(rec.auth.adminTokenVersion) || 1,
+        memberTokenVersion: Number(rec.auth.memberTokenVersion) || 1,
+      },
+      wrappedDekAdmin: rec.wrappedDekAdmin ?? existing?.wrappedDekAdmin ?? null,
+      wrappedDekMember: rec.wrappedDekMember ?? existing?.wrappedDekMember ?? null,
+      wrappedDekEnvAdmin: existing?.wrappedDekEnvAdmin ?? null,
+      wrappedDekEnv: existing?.wrappedDekEnv ?? null,
+      encryptedLedger: {
+        algorithm: 'aes-256-gcm',
+        iv: rec.encryptedLedger.iv,
+        tag: rec.encryptedLedger.tag,
+        ciphertext: rec.encryptedLedger.ciphertext,
+        updatedAt: incomingUpdated || new Date().toISOString(),
+      },
+    };
+
+    this.storedApartments[rec.id] = stored;
+    this.unlockedCache.delete(rec.id);
+    this.writeVaultFile();
+    return true;
   }
 
   public registerApartment(params: {
