@@ -384,13 +384,13 @@ export function SecurityView({
             <dt className="text-xs text-slate-500">Key Management</dt>
             <dd className="mt-1 font-medium text-slate-900">
               {security.keySource === 'env'
-                ? 'Server Secret (DATA_ENCRYPTION_KEY)'
-                : 'Session Runtime Key'}
+                ? 'Server Secret + Per-Apartment Envelope'
+                : 'Per-Apartment Password-Wrapped Key'}
             </dd>
             <dd className="mt-0.5 text-xs text-slate-500">
               {security.keySource === 'env'
-                ? 'Derived with scrypt from configured environment key'
-                : 'Set DATA_ENCRYPTION_KEY in Secrets to persist across restarts'}
+                ? '256-bit apartment key wrapped with scrypt + DATA_ENCRYPTION_KEY'
+                : '256-bit apartment key wrapped with scrypt; persists safely across restarts'}
             </dd>
           </div>
           <div>

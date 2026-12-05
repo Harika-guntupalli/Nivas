@@ -19,6 +19,7 @@ export interface ShareableMemberInvite {
 
 interface AuthGateProps {
   status: AuthStatusResponse;
+  initialApartmentId?: string | null;
   onAuthenticated: (
     token: string,
     session: SessionPayload,
@@ -41,8 +42,12 @@ function suggestApartmentCode(name: string): string {
   return cleaned.length >= 3 ? cleaned : '';
 }
 
-export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
+export function AuthGate({ status, initialApartmentId, onAuthenticated }: AuthGateProps) {
   const hasApartments = status.apartments.length > 0;
+  const preferredId =
+    (initialApartmentId && status.apartments.some((a) => a.id === initialApartmentId)
+      ? initialApartmentId
+      : status.apartments[0]?.id) || '';
 
   const registerRef = useRef<HTMLInputElement | null>(null);
   const adminRef = useRef<HTMLInputElement | null>(null);
@@ -61,7 +66,7 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
 
   // ---------- Section 2: Admin Access ----------
   const [adminManualCode, setAdminManualCode] = useState(!hasApartments);
-  const [adminAptId, setAdminAptId] = useState(status.apartments[0]?.id || '');
+  const [adminAptId, setAdminAptId] = useState(preferredId);
   const [adminAptCode, setAdminAptCode] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [showAdminPassword, setShowAdminPassword] = useState(false);
@@ -70,7 +75,7 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
 
   // ---------- Section 3: Shared Member View ----------
   const [memberManualCode, setMemberManualCode] = useState(!hasApartments);
-  const [memberAptId, setMemberAptId] = useState(status.apartments[0]?.id || '');
+  const [memberAptId, setMemberAptId] = useState(preferredId);
   const [memberAptCode, setMemberAptCode] = useState('');
   const [memberPasscode, setMemberPasscode] = useState('');
   const [showMemberPasscode, setShowMemberPasscode] = useState(false);
@@ -79,20 +84,45 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
 
   useEffect(() => {
     if (status.apartments.length > 0) {
-      if (!adminAptId) setAdminAptId(status.apartments[0].id);
-      if (!memberAptId) setMemberAptId(status.apartments[0].id);
+      const fallbackId =
+        initialApartmentId && status.apartments.some((a) => a.id === initialApartmentId)
+          ? initialApartmentId
+          : status.apartments[0].id;
+
+      setAdminAptId((prev) =>
+        status.apartments.some((a) => a.id === prev) ? prev : fallbackId
+      );
+      setMemberAptId((prev) =>
+        status.apartments.some((a) => a.id === prev) ? prev : fallbackId
+      );
       setAdminManualCode(false);
       setMemberManualCode(false);
     } else {
+      setAdminAptId('');
+      setMemberAptId('');
       setAdminManualCode(true);
       setMemberManualCode(true);
     }
-  }, [status.apartments, adminAptId, memberAptId]);
+  }, [status.apartments, initialApartmentId]);
 
   function focusSection(sectionId: string, inputEl: HTMLInputElement | null) {
     const el = document.getElementById(sectionId);
     el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     window.setTimeout(() => inputEl?.focus(), 200);
+  }
+
+  function handleQuickSelectApartment(apartmentId: string, target: 'admin' | 'member') {
+    if (target === 'admin') {
+      setAdminManualCode(false);
+      setAdminAptId(apartmentId);
+      setAdminError(null);
+      focusSection('section-admin', adminRef.current);
+    } else {
+      setMemberManualCode(false);
+      setMemberAptId(apartmentId);
+      setMemberError(null);
+      focusSection('section-member', memberRef.current);
+    }
   }
 
   function handleBuildingNameChange(val: string) {
@@ -245,7 +275,60 @@ export function AuthGate({ status, onAuthenticated }: AuthGateProps) {
       </section>
 
       {/* Three Dedicated Home Page Sections */}
-      <main className="flex-1 px-6 lg:px-10 py-8 lg:py-10">
+      <main className="flex-1 px-6 lg:px-10 py-8 lg:py-10 space-y-6">
+        {hasApartments && (
+          <section
+            aria-label="Saved Apartments"
+            className="max-w-7xl mx-auto bg-white border border-slate-200 rounded-lg p-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Saved Apartments ({status.apartments.length})
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Select a registered apartment below to sign in directly as an admin or shared
+                  member.
+                </p>
+              </div>
+              <span className="text-xs font-mono text-slate-500">
+                Encrypted &amp; Saved on Server
+              </span>
+            </div>
+            <div className="mt-3 divide-y divide-slate-100">
+              {status.apartments.map((apt) => (
+                <div
+                  key={apt.id}
+                  className="py-2.5 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-slate-900 truncate">
+                      {apt.buildingName}
+                    </div>
+                    <div className="text-xs font-mono text-slate-500">Code: {apt.code}</div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleQuickSelectApartment(apt.id, 'admin')}
+                      className="px-3 py-1.5 text-xs font-medium rounded-md bg-slate-900 hover:bg-slate-800 text-white transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      Admin Access
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleQuickSelectApartment(apt.id, 'member')}
+                      className="px-3 py-1.5 text-xs font-semibold rounded-md border border-[#1B365D] bg-white hover:bg-[#EFF6FF] text-[#1B365D] transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      Member View
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
         <div className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
           {/* SECTION 1: REGISTER APARTMENT */}
           <section

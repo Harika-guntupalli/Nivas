@@ -6,6 +6,8 @@ export type PaymentStatus = 'paid' | 'partial' | 'pending';
 
 export type PaymentMode = 'UPI' | 'Bank Transfer' | 'Cash' | 'Cheque';
 
+export type CorpusTransactionType = 'addition' | 'expense';
+
 export type ExpenseCategory =
   | 'Watchman & Staff'
   | 'Electricity / Power'
@@ -94,6 +96,20 @@ export interface ExpenseRecord {
   updatedAt: string;
 }
 
+export interface CorpusTransactionRecord {
+  id: string;
+  month: string; // YYYY-MM
+  type: CorpusTransactionType; // 'addition' | 'expense'
+  title: string;
+  amount: number;
+  date: string; // YYYY-MM-DD
+  flatNumber: string;
+  vendor: string;
+  paymentMode: PaymentMode;
+  notes: string;
+  updatedAt: string;
+}
+
 export interface BuildingSettings {
   buildingName: string;
   address: string;
@@ -104,7 +120,7 @@ export interface BuildingSettings {
 
 export interface SecurityMetadata {
   algorithm: string;
-  keySource: 'env' | 'ephemeral';
+  keySource: 'env' | 'password-wrapped';
   lastEncryptedAt: string;
   memberPasswordUpdatedAt: string | null;
   adminPasswordUpdatedAt: string | null;
@@ -117,6 +133,7 @@ export interface ApartmentSummary {
   id: string;
   code: string;
   buildingName: string;
+  createdAt?: string;
   memberPasswordConfigured: boolean;
 }
 
@@ -127,6 +144,7 @@ export interface LedgerDataset {
   units: UnitRecord[];
   payments: PaymentRecord[];
   expenses: ExpenseRecord[];
+  corpusTransactions: CorpusTransactionRecord[];
   security: SecurityMetadata;
 }
 

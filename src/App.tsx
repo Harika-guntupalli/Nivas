@@ -33,6 +33,8 @@ import {
 import type {
   AuthStatusResponse,
   BuildingSettings,
+  CorpusTransactionRecord,
+  CorpusTransactionType,
   ExpenseRecord,
   LedgerDataset,
   PaymentRecord,
@@ -48,13 +50,14 @@ import { PaymentHistoryView } from './components/PaymentHistoryView';
 import { ExportReportsView } from './components/ExportReportsView';
 import { SecurityView } from './components/SecurityView';
 import { ExpenseModal } from './components/ExpenseModal';
+import { CorpusModal } from './components/CorpusModal';
 import { UnitModal } from './components/UnitModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 
 type NavTab = 'sheet' | 'units' | 'expenses' | 'payments' | 'reports' | 'security';
 
 interface PendingDelete {
-  kind: 'unit' | 'expense' | 'payment';
+  kind: 'unit' | 'expense' | 'payment' | 'corpus';
   id: string;
   title: string;
   description: string;
@@ -67,6 +70,7 @@ export default function App() {
   // Bearer token stays strictly in React memory — never localStorage/sessionStorage
   const [token, setToken] = useState<string | null>(null);
   const [session, setSession] = useState<SessionPayload | null>(null);
+  const [lastApartmentId, setLastApartmentId] = useState<string | null>(null);
 
   const [dataset, setDataset] = useState<LedgerDataset | null>(null);
   const [loadingLedger, setLoadingLedger] = useState(false);
@@ -80,6 +84,9 @@ export default function App() {
   const [editingUnit, setEditingUnit] = useState<UnitRecord | null>(null);
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<ExpenseRecord | null>(null);
+  const [corpusModalOpen, setCorpusModalOpen] = useState(false);
+  const [corpusModalType, setCorpusModalType] = useState<CorpusTransactionType>('addition');
+  const [editingCorpus, setEditingCorpus] = useState<CorpusTransactionRecord | null>(null);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
@@ -133,12 +140,14 @@ export default function App() {
     (newToken: string, newSession: SessionPayload, invite?: ShareableMemberInvite) => {
       setToken(newToken);
       setSession(newSession);
+      setLastApartmentId(newSession.apartmentId);
       setMemberInvite(invite ?? null);
       setCopiedInvite(false);
       setActiveTab('sheet');
       loadLedger(newToken);
+      loadAuthStatus();
     },
-    [loadLedger]
+    [loadAuthStatus, loadLedger]
   );
 
   function handleSignOut() {
@@ -195,6 +204,27 @@ export default function App() {
     } else {
       await api.createExpense(token, payload);
       showNotice('success', `Recorded expense "${payload.title}".`);
+    }
+    setSelectedMonth(payload.month);
+    await loadLedger(token);
+  }
+
+  async function handleSaveCorpus(
+    payload: Omit<CorpusTransactionRecord, 'id' | 'updatedAt'>,
+    editingId: string | null
+  ) {
+    if (!token) return;
+    if (editingId) {
+      await api.updateCorpusTransaction(token, editingId, payload);
+      showNotice('success', `Updated corpus entry "${payload.title}".`);
+    } else {
+      await api.createCorpusTransaction(token, payload);
+      showNotice(
+        'success',
+        payload.type === 'addition'
+          ? `Added ${formatRs(payload.amount)} to corpus fund.`
+          : `Recorded corpus expense "${payload.title}".`
+      );
     }
     setSelectedMonth(payload.month);
     await loadLedger(token);
@@ -319,6 +349,9 @@ export default function App() {
       } else if (pendingDelete.kind === 'payment') {
         await api.deletePayment(token, pendingDelete.id);
         showNotice('success', 'Payment log entry deleted.');
+      } else if (pendingDelete.kind === 'corpus') {
+        await api.deleteCorpusTransaction(token, pendingDelete.id);
+        showNotice('success', 'Corpus fund entry deleted.');
       }
       setPendingDelete(null);
       await loadLedger(token);
@@ -378,6 +411,7 @@ export default function App() {
       prev ? { ...prev, buildingName: nextSettings.buildingName } : prev
     );
     await loadLedger(token);
+    loadAuthStatus();
   }
 
   async function handleUpdatePasswords(payload: {
@@ -437,7 +471,13 @@ export default function App() {
   }
 
   if (!token || !session) {
-    return <AuthGate status={authStatus} onAuthenticated={handleAuthenticated} />;
+    return (
+      <AuthGate
+        status={authStatus}
+        initialApartmentId={lastApartmentId}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
   }
 
   const isAdmin = session.role === 'admin';
@@ -769,6 +809,25 @@ export default function App() {
                           'This expense will be removed from the monthly maintenance sheet and the closing corpus balance will recalculate automatically.',
                       })
                     }
+                    onAddCorpus={(type) => {
+                      setEditingCorpus(null);
+                      setCorpusModalType(type);
+                      setCorpusModalOpen(true);
+                    }}
+                    onEditCorpus={(tx) => {
+                      setEditingCorpus(tx);
+                      setCorpusModalType(tx.type);
+                      setCorpusModalOpen(true);
+                    }}
+                    onDeleteCorpus={(tx) =>
+                      setPendingDelete({
+                        kind: 'corpus',
+                        id: tx.id,
+                        title: `Delete "${tx.title}"?`,
+                        description:
+                          'This corpus fund entry will be removed and the closing corpus balance will recalculate automatically.',
+                      })
+                    }
                     onGenerateMonthDues={() => handleGenerateMonthDues(selectedMonth)}
                     onCopyRecurringExpenses={handleCopyRecurringExpenses}
                     onDownloadCsv={() => handleDownloadCsv(selectedMonth)}
@@ -821,6 +880,25 @@ export default function App() {
                         title: `Delete "${exp.title}"?`,
                         description:
                           'Removing this utility or maintenance expense will update the monthly total and closing corpus balance.',
+                      })
+                    }
+                    onAddCorpus={(type) => {
+                      setEditingCorpus(null);
+                      setCorpusModalType(type);
+                      setCorpusModalOpen(true);
+                    }}
+                    onEditCorpus={(tx) => {
+                      setEditingCorpus(tx);
+                      setCorpusModalType(tx.type);
+                      setCorpusModalOpen(true);
+                    }}
+                    onDeleteCorpus={(tx) =>
+                      setPendingDelete({
+                        kind: 'corpus',
+                        id: tx.id,
+                        title: `Delete "${tx.title}"?`,
+                        description:
+                          'Removing this corpus entry will update the closing corpus balance.',
                       })
                     }
                     onCopyRecurring={handleCopyRecurringExpenses}
@@ -943,6 +1021,22 @@ export default function App() {
         }}
         onSave={handleSaveExpense}
       />
+
+      {/* Corpus Fund & Corpus Expense Modal */}
+      {dataset && (
+        <CorpusModal
+          open={corpusModalOpen}
+          defaultMonth={selectedMonth}
+          defaultType={corpusModalType}
+          editingTransaction={editingCorpus}
+          units={dataset.units}
+          onClose={() => {
+            setCorpusModalOpen(false);
+            setEditingCorpus(null);
+          }}
+          onSave={handleSaveCorpus}
+        />
+      )}
 
       {/* Safe In-App Delete Confirmation Dialog */}
       <ConfirmDialog

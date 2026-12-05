@@ -12,6 +12,8 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CorpusTransactionRecord,
+  CorpusTransactionType,
   ExpenseRecord,
   LedgerDataset,
   UnitRecord,
@@ -40,6 +42,9 @@ interface MonthlySheetViewProps {
   onAddExpense: () => void;
   onEditExpense: (expense: ExpenseRecord) => void;
   onDeleteExpense: (expense: ExpenseRecord) => void;
+  onAddCorpus: (defaultType: CorpusTransactionType) => void;
+  onEditCorpus: (tx: CorpusTransactionRecord) => void;
+  onDeleteCorpus: (tx: CorpusTransactionRecord) => void;
   onGenerateMonthDues: () => Promise<void>;
   onCopyRecurringExpenses: (sourceMonth: string) => Promise<void>;
   onDownloadCsv: () => Promise<void>;
@@ -58,6 +63,9 @@ export function MonthlySheetView({
   onAddExpense,
   onEditExpense,
   onDeleteExpense,
+  onAddCorpus,
+  onEditCorpus,
+  onDeleteCorpus,
   onGenerateMonthDues,
   onCopyRecurringExpenses,
   onDownloadCsv,
@@ -568,10 +576,180 @@ export function MonthlySheetView({
           </div>
         </section>
 
-        {/* Section 3: Summary Box matching attached amber highlight */}
+        {/* Section 3: Corpus Fund & Corpus Expenses (directly below Expenses) */}
+        <section className="mt-8">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+            <div>
+              <h3 className="text-sm font-bold text-[#1B365D] tracking-wide">
+                3. CORPUS FUND &amp; CORPUS EXPENSES
+              </h3>
+              <p className="no-print text-xs text-slate-500 mt-0.5">
+                Track corpus fund additions and capital expenses drawn from the building corpus.
+              </p>
+            </div>
+
+            {isAdmin && (
+              <div className="no-print flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onAddCorpus('addition')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>Add Corpus Fund</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAddCorpus('expense')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-red-200 bg-red-50 text-red-800 hover:bg-red-100 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>Add Corpus Expense</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="border border-slate-200 rounded-xs overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                  <th className="py-2.5 px-3.5">Description</th>
+                  <th className="py-2.5 px-3.5">Type &amp; Details</th>
+                  <th className="py-2.5 px-3.5 whitespace-nowrap">Date</th>
+                  <th className="py-2.5 px-3.5 text-right whitespace-nowrap">Amount</th>
+                  {isAdmin && (
+                    <th className="no-print py-2.5 px-3.5 text-right whitespace-nowrap">
+                      Actions
+                    </th>
+                  )}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 text-sm">
+                {metrics.monthCorpusTransactions.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={isAdmin ? 5 : 4}
+                      className="py-7 px-4 text-center text-slate-500 text-xs"
+                    >
+                      No corpus fund additions or corpus expenses recorded for{' '}
+                      {formatMonthLabel(month)}.
+                    </td>
+                  </tr>
+                ) : (
+                  metrics.monthCorpusTransactions.map((tx) => {
+                    const isAdd = tx.type === 'addition';
+                    return (
+                      <tr key={tx.id} className="hover:bg-slate-50/80 transition-colors">
+                        <td className="py-2.5 px-3.5 font-medium text-slate-900">
+                          {tx.title}
+                          {tx.notes && (
+                            <div className="text-xs font-normal text-slate-500">{tx.notes}</div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3.5 text-xs text-slate-600">
+                          <span
+                            className={`font-semibold ${
+                              isAdd ? 'text-emerald-700' : 'text-red-700'
+                            }`}
+                          >
+                            {isAdd ? 'Corpus Fund Added' : 'Corpus Expense'}
+                          </span>
+                          {tx.flatNumber && (
+                            <>
+                              <span className="mx-1.5 text-slate-300" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="font-mono">Flat {tx.flatNumber}</span>
+                            </>
+                          )}
+                          {tx.vendor && (
+                            <>
+                              <span className="mx-1.5 text-slate-300" aria-hidden="true">
+                                ·
+                              </span>
+                              <span>{tx.vendor}</span>
+                            </>
+                          )}
+                          <span className="mx-1.5 text-slate-300" aria-hidden="true">
+                            ·
+                          </span>
+                          <span>{tx.paymentMode}</span>
+                        </td>
+                        <td className="py-2.5 px-3.5 text-xs font-mono text-slate-600 tabular-nums whitespace-nowrap">
+                          {formatDisplayDate(tx.date)}
+                        </td>
+                        <td
+                          className={`py-2.5 px-3.5 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
+                            isAdd ? 'text-emerald-700' : 'text-red-700'
+                          }`}
+                        >
+                          {isAdd ? '+ ' : '- '}
+                          {formatRs(tx.amount)}
+                        </td>
+                        {isAdmin && (
+                          <td className="no-print py-2.5 px-3.5 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => onEditCorpus(tx)}
+                                className="p-1.5 text-slate-500 hover:text-[#1B365D] rounded cursor-pointer"
+                                aria-label={`Edit ${tx.title}`}
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteCorpus(tx)}
+                                className="p-1.5 text-slate-500 hover:text-red-700 rounded cursor-pointer"
+                                aria-label={`Delete ${tx.title}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Corpus Activity Subtotal Bar */}
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xs text-xs sm:text-sm">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-medium text-slate-700 tabular-nums">
+              <span>
+                Corpus Added:{' '}
+                <strong className="font-mono text-emerald-700">
+                  {formatRs(metrics.totalCorpusAdded)}
+                </strong>
+              </span>
+              <span className="text-slate-300" aria-hidden="true">
+                ·
+              </span>
+              <span>
+                Corpus Expenses:{' '}
+                <strong className="font-mono text-red-700">
+                  {formatRs(metrics.totalCorpusExpenses)}
+                </strong>
+              </span>
+            </div>
+            <span
+              className={`font-mono font-bold tabular-nums ${
+                metrics.netCorpusActivity >= 0 ? 'text-[#1B365D]' : 'text-red-700'
+              }`}
+            >
+              Net Corpus Change: {formatRs(metrics.netCorpusActivity)}
+            </span>
+          </div>
+        </section>
+
+        {/* Section 4: Summary Box matching attached amber highlight */}
         <section className="mt-7 bg-[#FEFCE8] border border-[#CA8A04] rounded-xs px-5 py-4">
           <h3 className="text-sm font-bold text-[#1B365D] tracking-wide">
-            3. SUMMARY
+            4. SUMMARY
           </h3>
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-800 tabular-nums">
             <span>
@@ -603,6 +781,25 @@ export function MonthlySheetView({
               </strong>
             </span>
           </div>
+          {(metrics.totalCorpusAdded > 0 || metrics.totalCorpusExpenses > 0) && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-700 tabular-nums">
+              <span>
+                Corpus Added:{' '}
+                <strong className="font-mono text-emerald-800">
+                  {formatRs(metrics.totalCorpusAdded)}
+                </strong>
+              </span>
+              <span className="text-slate-400" aria-hidden="true">
+                ·
+              </span>
+              <span>
+                Corpus Expenses:{' '}
+                <strong className="font-mono text-red-800">
+                  {formatRs(metrics.totalCorpusExpenses)}
+                </strong>
+              </span>
+            </div>
+          )}
           <div className="mt-2 text-sm font-bold text-slate-900 tabular-nums">
             Corpus Till {formatShortMonth(month)}:{' '}
             <span className="font-mono">{formatRsSlash(metrics.closingCorpusTillMonth)}</span>

@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
 import {
   EXPENSE_CATEGORIES,
+  type CorpusTransactionRecord,
+  type CorpusTransactionType,
   type ExpenseCategory,
   type ExpenseRecord,
   type LedgerDataset,
@@ -23,6 +25,9 @@ interface ExpensesViewProps {
   onAddExpense: () => void;
   onEditExpense: (expense: ExpenseRecord) => void;
   onDeleteExpense: (expense: ExpenseRecord) => void;
+  onAddCorpus: (defaultType: CorpusTransactionType) => void;
+  onEditCorpus: (tx: CorpusTransactionRecord) => void;
+  onDeleteCorpus: (tx: CorpusTransactionRecord) => void;
   onCopyRecurring: (sourceMonth: string) => Promise<void>;
   busyAction: string | null;
 }
@@ -34,6 +39,9 @@ export function ExpensesView({
   onAddExpense,
   onEditExpense,
   onDeleteExpense,
+  onAddCorpus,
+  onEditCorpus,
+  onDeleteCorpus,
   onCopyRecurring,
   busyAction,
 }: ExpensesViewProps) {
@@ -263,6 +271,139 @@ export function ExpensesView({
           </table>
         </div>
       </div>
+
+      {/* Corpus Fund & Corpus Expenses Section directly below Expenses */}
+      <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-bold text-slate-900">
+              Corpus Fund &amp; Corpus Expenses — {formatMonthLabel(month)}
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Opening Corpus: <span className="font-mono">{formatRs(metrics.openingCorpusBeforeMonth)}</span>{' '}
+              · Closing Corpus Till {formatShortMonth(month)}:{' '}
+              <span className="font-mono font-semibold text-[#1B365D]">
+                {formatRs(metrics.closingCorpusTillMonth)}
+              </span>
+            </p>
+          </div>
+
+          {isAdmin && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onAddCorpus('addition')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>Add Corpus Fund</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onAddCorpus('expense')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-red-200 bg-red-50 text-red-800 hover:bg-red-100 cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>Add Corpus Expense</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                <th className="py-3 px-4">Date</th>
+                <th className="py-3 px-4">Description</th>
+                <th className="py-3 px-4">Entry Type</th>
+                <th className="py-3 px-4">Flat / Vendor</th>
+                <th className="py-3 px-4">Mode</th>
+                <th className="py-3 px-4 text-right">Amount</th>
+                {isAdmin && <th className="py-3 px-4 text-right">Actions</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 text-sm">
+              {metrics.monthCorpusTransactions.length === 0 ? (
+                <tr>
+                  <td colSpan={isAdmin ? 7 : 6} className="py-9 px-4 text-center text-slate-500 text-xs">
+                    No corpus fund contributions or corpus expenses logged for{' '}
+                    {formatMonthLabel(month)} yet.
+                  </td>
+                </tr>
+              ) : (
+                metrics.monthCorpusTransactions.map((tx) => {
+                  const isAdd = tx.type === 'addition';
+                  return (
+                    <tr key={tx.id} className="hover:bg-slate-50/80 transition-colors">
+                      <td className="py-3 px-4 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                        {formatDisplayDate(tx.date)}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-medium text-slate-900">{tx.title}</div>
+                        {tx.notes && <div className="text-xs text-slate-500">{tx.notes}</div>}
+                      </td>
+                      <td className="py-3 px-4 text-xs font-semibold whitespace-nowrap">
+                        <span className={isAdd ? 'text-emerald-700' : 'text-red-700'}>
+                          {isAdd ? 'Corpus Fund Added' : 'Corpus Expense'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
+                        {tx.flatNumber ? `Flat ${tx.flatNumber}` : tx.vendor || '—'}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
+                        {tx.paymentMode}
+                      </td>
+                      <td
+                        className={`py-3 px-4 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
+                          isAdd ? 'text-emerald-700' : 'text-red-700'
+                        }`}
+                      >
+                        {isAdd ? '+ ' : '- '}
+                        {formatRs(tx.amount)}
+                      </td>
+                      {isAdmin && (
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => onEditCorpus(tx)}
+                              className="p-1.5 text-slate-500 hover:text-[#1B365D] rounded cursor-pointer"
+                              aria-label={`Edit ${tx.title}`}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteCorpus(tx)}
+                              className="p-1.5 text-slate-500 hover:text-red-700 rounded cursor-pointer"
+                              aria-label={`Delete ${tx.title}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+            <tfoot>
+              <tr className="bg-slate-50 border-t border-slate-200 text-xs sm:text-sm font-semibold">
+                <td colSpan={5} className="py-3 px-4 text-slate-700 tabular-nums">
+                  Added: <span className="font-mono text-emerald-700">{formatRs(metrics.totalCorpusAdded)}</span>{' '}
+                  · Expenses: <span className="font-mono text-red-700">{formatRs(metrics.totalCorpusExpenses)}</span>
+                </td>
+                <td className="py-3 px-4 text-right font-mono text-[#1B365D] tabular-nums whitespace-nowrap">
+                  Net: {formatRs(metrics.netCorpusActivity)}
+                </td>
+                {isAdmin && <td />}
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </section>
     </div>
   );
 }

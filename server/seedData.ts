@@ -1,5 +1,6 @@
 import type {
   BuildingSettings,
+  CorpusTransactionRecord,
   ExpenseRecord,
   PaymentRecord,
   UnitRecord,
@@ -10,6 +11,7 @@ export interface VaultCoreData {
   units: UnitRecord[];
   payments: PaymentRecord[];
   expenses: ExpenseRecord[];
+  corpusTransactions: CorpusTransactionRecord[];
 }
 
 export function createSeedData(): VaultCoreData {
@@ -130,5 +132,7 @@ export function createSeedData(): VaultCoreData {
     },
   ];
 
-  return { settings, units, payments, expenses };
+  const corpusTransactions: CorpusTransactionRecord[] = [];
+
+  return { settings, units, payments, expenses, corpusTransactions };
 }

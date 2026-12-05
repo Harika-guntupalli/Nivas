@@ -1,6 +1,7 @@
 import type {
   AuthStatusResponse,
   BuildingSettings,
+  CorpusTransactionRecord,
   ExpenseRecord,
   LedgerDataset,
   PaymentRecord,
@@ -217,6 +218,35 @@ export const api = {
       method: 'POST',
       token,
       body: { sourceMonth, targetMonth },
+    });
+  },
+
+  createCorpusTransaction(
+    token: string,
+    tx: Omit<CorpusTransactionRecord, 'id' | 'updatedAt'>
+  ): Promise<{ transaction: CorpusTransactionRecord; security: SecurityMetadata }> {
+    return requestJson('/api/corpus', { method: 'POST', token, body: tx });
+  },
+
+  updateCorpusTransaction(
+    token: string,
+    id: string,
+    tx: Omit<CorpusTransactionRecord, 'id' | 'updatedAt'>
+  ): Promise<{ transaction: CorpusTransactionRecord; security: SecurityMetadata }> {
+    return requestJson(`/api/corpus/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      token,
+      body: tx,
+    });
+  },
+
+  deleteCorpusTransaction(
+    token: string,
+    id: string
+  ): Promise<{ deletedId: string; security: SecurityMetadata }> {
+    return requestJson(`/api/corpus/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      token,
     });
   },
 

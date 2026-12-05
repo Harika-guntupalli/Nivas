@@ -1,4 +1,5 @@
 import type {
+  CorpusTransactionRecord,
   ExpenseCategory,
   ExpenseRecord,
   LedgerDataset,
@@ -92,6 +93,7 @@ export function getAvailableMonths(dataset: LedgerDataset): string[] {
   const set = new Set<string>(['2026-11']);
   for (const p of dataset.payments) set.add(p.month);
   for (const e of dataset.expenses) set.add(e.month);
+  for (const c of dataset.corpusTransactions ?? []) set.add(c.month);
   return Array.from(set).sort((a, b) => b.localeCompare(a));
 }
 
@@ -117,10 +119,14 @@ export interface MonthlyComputedMetrics {
   flatRows: FlatMonthSummary[];
   monthPayments: PaymentRecord[];
   monthExpenses: ExpenseRecord[];
+  monthCorpusTransactions: CorpusTransactionRecord[];
   totalBilled: number;
   totalCollected: number;
   totalOutstanding: number;
   totalExpenses: number;
+  totalCorpusAdded: number;
+  totalCorpusExpenses: number;
+  netCorpusActivity: number;
   netBalance: number;
   openingCorpusBeforeMonth: number;
   closingCorpusTillMonth: number;
@@ -135,9 +141,13 @@ export function computeMonthlyMetrics(
   dataset: LedgerDataset,
   month: string
 ): MonthlyComputedMetrics {
+  const allCorpus = dataset.corpusTransactions ?? [];
   const monthPayments = dataset.payments.filter((p) => p.month === month);
   const monthExpenses = dataset.expenses
     .filter((e) => e.month === month)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const monthCorpusTransactions = allCorpus
+    .filter((c) => c.month === month)
     .sort((a, b) => a.date.localeCompare(b.date));
 
   const sortedUnits = [...dataset.units].sort((a, b) =>
@@ -176,6 +186,13 @@ export function computeMonthlyMetrics(
   const totalCollected = flatRows.reduce((s, r) => s + r.paidAmount, 0);
   const totalOutstanding = Math.max(0, totalBilled - totalCollected);
   const totalExpenses = monthExpenses.reduce((s, e) => s + e.amount, 0);
+  const totalCorpusAdded = monthCorpusTransactions
+    .filter((c) => c.type === 'addition')
+    .reduce((s, c) => s + c.amount, 0);
+  const totalCorpusExpenses = monthCorpusTransactions
+    .filter((c) => c.type === 'expense')
+    .reduce((s, c) => s + c.amount, 0);
+  const netCorpusActivity = totalCorpusAdded - totalCorpusExpenses;
   const netBalance = totalCollected - totalExpenses;
 
   const priorIncome = dataset.payments
@@ -184,10 +201,20 @@ export function computeMonthlyMetrics(
   const priorExpenses = dataset.expenses
     .filter((e) => e.month < month)
     .reduce((s, e) => s + e.amount, 0);
+  const priorCorpusAdded = allCorpus
+    .filter((c) => c.month < month && c.type === 'addition')
+    .reduce((s, c) => s + c.amount, 0);
+  const priorCorpusExpenses = allCorpus
+    .filter((c) => c.month < month && c.type === 'expense')
+    .reduce((s, c) => s + c.amount, 0);
 
   const openingCorpusBeforeMonth =
-    dataset.settings.openingCorpus + priorIncome - priorExpenses;
-  const closingCorpusTillMonth = openingCorpusBeforeMonth + netBalance;
+    dataset.settings.openingCorpus +
+    priorIncome -
+    priorExpenses +
+    priorCorpusAdded -
+    priorCorpusExpenses;
+  const closingCorpusTillMonth = openingCorpusBeforeMonth + netBalance + netCorpusActivity;
 
   const paidFlatsCount = flatRows.filter((r) => r.status === 'paid').length;
   const partialFlatsCount = flatRows.filter((r) => r.status === 'partial').length;
@@ -223,10 +250,14 @@ export function computeMonthlyMetrics(
     flatRows,
     monthPayments,
     monthExpenses,
+    monthCorpusTransactions,
     totalBilled,
     totalCollected,
     totalOutstanding,
     totalExpenses,
+    totalCorpusAdded,
+    totalCorpusExpenses,
+    netCorpusActivity,
     netBalance,
     openingCorpusBeforeMonth,
     closingCorpusTillMonth,

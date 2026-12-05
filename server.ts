@@ -7,6 +7,8 @@ import {
   OCCUPANCY_TYPES,
   PAYMENT_MODES,
   PAYMENT_STATUSES,
+  type CorpusTransactionRecord,
+  type CorpusTransactionType,
   type ExpenseCategory,
   type ExpenseRecord,
   type OccupancyType,
@@ -18,7 +20,6 @@ import {
 } from './src/types/ledger.ts';
 import {
   EncryptedLedgerVault,
-  hashPassword,
   signSessionToken,
   verifySessionToken,
   type ApartmentVaultEntry,
@@ -96,14 +97,16 @@ function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunctio
     return;
   }
   const token = header.slice('Bearer '.length).trim();
-  const session = verifySessionToken(token, vault.getApartmentsMap());
+  const session = verifySessionToken(token, vault.getStoredApartmentsMap());
   if (!session) {
     res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
     return;
   }
-  const apartment = vault.getApartmentById(session.apartmentId);
+  const apartment = vault.getUnlockedApartment(session.apartmentId);
   if (!apartment) {
-    res.status(401).json({ error: 'Apartment record no longer exists.' });
+    res.status(401).json({
+      error: 'Apartment vault is locked after restart. Please sign in again to unlock.',
+    });
     return;
   }
   req.auth = session;
@@ -147,7 +150,7 @@ app.post('/api/auth/register-apartment', rateLimitAuth, (req, res) => {
     });
     return;
   }
-  if (vault.findApartmentByIdentifier(rawCode)) {
+  if (vault.findStoredApartmentByIdentifier(rawCode)) {
     res.status(409).json({
       error: `Apartment code "${rawCode}" is already registered. Choose a unique code.`,
     });
@@ -194,34 +197,13 @@ app.post('/api/auth/login', rateLimitAuth, (req, res) => {
     return;
   }
 
-  const apartment = vault.findApartmentByIdentifier(identifier);
-  if (!apartment) {
-    res.status(401).json({ error: 'Apartment not found or password is incorrect.' });
+  const result = vault.authenticateAndUnlock(identifier, role, password);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
     return;
   }
 
-  if (role === 'admin') {
-    if (!vault.verifyAdminLogin(apartment, password)) {
-      res.status(401).json({ error: 'Incorrect admin password for this apartment.' });
-      return;
-    }
-    const { token, session } = signSessionToken(apartment, 'admin');
-    res.json({ token, session });
-    return;
-  }
-
-  if (!apartment.auth.memberPasswordHash) {
-    res.status(403).json({
-      error: 'The apartment admin has not set a shared member password yet.',
-    });
-    return;
-  }
-  if (!vault.verifyMemberLogin(apartment, password)) {
-    res.status(401).json({ error: 'Incorrect shared member password for this apartment.' });
-    return;
-  }
-
-  const { token, session } = signSessionToken(apartment, 'member');
+  const { token, session } = signSessionToken(result.apartment, role);
   res.json({ token, session });
 });
 
@@ -241,24 +223,20 @@ app.put('/api/auth/passwords', requireAuth, requireAdmin, (req: AuthenticatedReq
     return;
   }
 
-  const now = new Date().toISOString();
-  let refreshedToken: string | null = null;
-  let refreshedSession: SessionPayload | null = null;
-
   if (newMemberPassword) {
     if (newMemberPassword.length < 6 || newMemberPassword.length > 128) {
       res.status(400).json({ error: 'Shared member password must be 6 to 128 characters.' });
       return;
     }
-    if (vault.verifyAdminLogin(apartment, newMemberPassword)) {
+    if (
+      (newAdminPassword && newMemberPassword === newAdminPassword) ||
+      (!newAdminPassword && vault.verifyAdminLogin(apartment, newMemberPassword))
+    ) {
       res.status(400).json({
         error: 'Shared member password must be different from the admin password.',
       });
       return;
     }
-    apartment.auth.memberPasswordHash = hashPassword(newMemberPassword);
-    apartment.auth.memberPasswordUpdatedAt = now;
-    apartment.auth.memberTokenVersion += 1;
   }
 
   if (newAdminPassword) {
@@ -274,6 +252,7 @@ app.put('/api/auth/passwords', requireAuth, requireAdmin, (req: AuthenticatedReq
       return;
     }
     if (
+      !newMemberPassword &&
       apartment.auth.memberPasswordHash &&
       vault.verifyMemberLogin(apartment, newAdminPassword)
     ) {
@@ -282,15 +261,21 @@ app.put('/api/auth/passwords', requireAuth, requireAdmin, (req: AuthenticatedReq
       });
       return;
     }
-    apartment.auth.adminPasswordHash = hashPassword(newAdminPassword);
-    apartment.auth.adminPasswordUpdatedAt = now;
-    apartment.auth.adminTokenVersion += 1;
+  }
+
+  vault.updateApartmentPasswords(apartment.id, {
+    newMemberPassword: newMemberPassword || undefined,
+    newAdminPassword: newAdminPassword || undefined,
+  });
+
+  let refreshedToken: string | null = null;
+  let refreshedSession: SessionPayload | null = null;
+  if (newAdminPassword) {
     const signed = signSessionToken(apartment, 'admin');
     refreshedToken = signed.token;
     refreshedSession = signed.session;
   }
 
-  vault.persist();
   res.json({
     ok: true,
     security: vault.getSecurityMetadata(apartment),
@@ -331,7 +316,7 @@ app.put('/api/settings', requireAuth, requireAdmin, (req: AuthenticatedRequest, 
     openingCorpus,
     footerNote,
   };
-  vault.persist();
+  vault.persist(apartment.id);
   res.json({ settings: apartment.settings, security: vault.getSecurityMetadata(apartment) });
 });
 
@@ -392,7 +377,7 @@ app.post('/api/units', requireAuth, requireAdmin, (req: AuthenticatedRequest, re
   apartment.units.sort((a, b) =>
     a.flatNumber.localeCompare(b.flatNumber, undefined, { numeric: true })
   );
-  vault.persist();
+  vault.persist(apartment.id);
   res.status(201).json({ unit: newUnit, security: vault.getSecurityMetadata(apartment) });
 });
 
@@ -459,7 +444,7 @@ app.put('/api/units/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest,
   apartment.units.sort((a, b) =>
     a.flatNumber.localeCompare(b.flatNumber, undefined, { numeric: true })
   );
-  vault.persist();
+  vault.persist(apartment.id);
   res.json({ unit, security: vault.getSecurityMetadata(apartment) });
 });
 
@@ -474,7 +459,7 @@ app.delete('/api/units/:id', requireAuth, requireAdmin, (req: AuthenticatedReque
   if (req.query.deletePayments === 'true') {
     apartment.payments = apartment.payments.filter((p) => p.unitId !== removed.id);
   }
-  vault.persist();
+  vault.persist(apartment.id);
   res.json({ deletedId: removed.id, security: vault.getSecurityMetadata(apartment) });
 });
 
@@ -548,7 +533,7 @@ app.post('/api/payments', requireAuth, requireAdmin, (req: AuthenticatedRequest,
   };
 
   apartment.payments.push(payment);
-  vault.persist();
+  vault.persist(apartment.id);
   res.status(201).json({ payment, security: vault.getSecurityMetadata(apartment) });
 });
 
@@ -591,7 +576,7 @@ app.put('/api/payments/:id', requireAuth, requireAdmin, (req: AuthenticatedReque
   payment.notes = sanitizeText(req.body?.notes, 240);
   payment.updatedAt = new Date().toISOString();
 
-  vault.persist();
+  vault.persist(apartment.id);
   res.json({ payment, security: vault.getSecurityMetadata(apartment) });
 });
 
@@ -603,7 +588,7 @@ app.delete('/api/payments/:id', requireAuth, requireAdmin, (req: AuthenticatedRe
     return;
   }
   const [removed] = apartment.payments.splice(idx, 1);
-  vault.persist();
+  vault.persist(apartment.id);
   res.json({ deletedId: removed.id, security: vault.getSecurityMetadata(apartment) });
 });
 
@@ -647,7 +632,7 @@ app.post(
     }
 
     if (created.length > 0) {
-      vault.persist();
+      vault.persist(apartment.id);
     }
 
     res.status(201).json({
@@ -705,7 +690,7 @@ app.post('/api/expenses', requireAuth, requireAdmin, (req: AuthenticatedRequest,
   };
 
   apartment.expenses.push(expense);
-  vault.persist();
+  vault.persist(apartment.id);
   res.status(201).json({ expense, security: vault.getSecurityMetadata(apartment) });
 });
 
@@ -749,7 +734,7 @@ app.put('/api/expenses/:id', requireAuth, requireAdmin, (req: AuthenticatedReque
   expense.notes = sanitizeText(req.body?.notes, 240);
   expense.updatedAt = new Date().toISOString();
 
-  vault.persist();
+  vault.persist(apartment.id);
   res.json({ expense, security: vault.getSecurityMetadata(apartment) });
 });
 
@@ -761,7 +746,7 @@ app.delete('/api/expenses/:id', requireAuth, requireAdmin, (req: AuthenticatedRe
     return;
   }
   const [removed] = apartment.expenses.splice(idx, 1);
-  vault.persist();
+  vault.persist(apartment.id);
   res.json({ deletedId: removed.id, security: vault.getSecurityMetadata(apartment) });
 });
 
@@ -810,7 +795,7 @@ app.post(
     }
 
     if (created.length > 0) {
-      vault.persist();
+      vault.persist(apartment.id);
     }
 
     res.status(201).json({
@@ -820,6 +805,124 @@ app.post(
     });
   }
 );
+
+// ---------- Corpus Fund & Corpus Expenses CRUD (Admin Only) ----------
+
+app.post('/api/corpus', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+  const apartment = req.apartment!;
+  if (!Array.isArray(apartment.corpusTransactions)) {
+    apartment.corpusTransactions = [];
+  }
+
+  const month = sanitizeText(req.body?.month, 10);
+  const type: CorpusTransactionType | null =
+    req.body?.type === 'addition'
+      ? 'addition'
+      : req.body?.type === 'expense'
+        ? 'expense'
+        : null;
+  const title = sanitizeText(req.body?.title, 120);
+  const amount = parseFiniteNumber(req.body?.amount, 0.01, 100_000_000);
+  const dateRaw = sanitizeText(req.body?.date, 16);
+
+  if (!MONTH_REGEX.test(month)) {
+    res.status(400).json({ error: 'Month must use YYYY-MM format.' });
+    return;
+  }
+  if (!type) {
+    res.status(400).json({ error: 'Transaction type must be addition or expense.' });
+    return;
+  }
+  if (!title) {
+    res.status(400).json({ error: 'Title / description is required.' });
+    return;
+  }
+  if (amount === null) {
+    res.status(400).json({ error: 'Amount must be greater than zero.' });
+    return;
+  }
+
+  const paymentMode = PAYMENT_MODES.includes(req.body?.paymentMode as PaymentMode)
+    ? (req.body.paymentMode as PaymentMode)
+    : 'Bank Transfer';
+
+  const record: CorpusTransactionRecord = {
+    id: `crp-${crypto.randomUUID().slice(0, 8)}`,
+    month,
+    type,
+    title,
+    amount,
+    date: DATE_REGEX.test(dateRaw) ? dateRaw : `${month}-01`,
+    flatNumber: sanitizeText(req.body?.flatNumber, 24),
+    vendor: sanitizeText(req.body?.vendor, 100),
+    paymentMode,
+    notes: sanitizeText(req.body?.notes, 240),
+    updatedAt: new Date().toISOString(),
+  };
+
+  apartment.corpusTransactions.push(record);
+  vault.persist(apartment.id);
+  res.status(201).json({ transaction: record, security: vault.getSecurityMetadata(apartment) });
+});
+
+app.put('/api/corpus/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+  const apartment = req.apartment!;
+  if (!Array.isArray(apartment.corpusTransactions)) {
+    apartment.corpusTransactions = [];
+  }
+  const record = apartment.corpusTransactions.find((c) => c.id === req.params.id);
+  if (!record) {
+    res.status(404).json({ error: 'Corpus entry not found.' });
+    return;
+  }
+
+  const month = sanitizeText(req.body?.month ?? record.month, 10);
+  const type: CorpusTransactionType | null =
+    req.body?.type === 'addition'
+      ? 'addition'
+      : req.body?.type === 'expense'
+        ? 'expense'
+        : null;
+  const title = sanitizeText(req.body?.title, 120);
+  const amount = parseFiniteNumber(req.body?.amount, 0.01, 100_000_000);
+  const dateRaw = sanitizeText(req.body?.date, 16);
+
+  if (!MONTH_REGEX.test(month) || !type || !title || amount === null) {
+    res.status(400).json({ error: 'Provide valid month, type, title, and amount.' });
+    return;
+  }
+
+  record.month = month;
+  record.type = type;
+  record.title = title;
+  record.amount = amount;
+  record.date = DATE_REGEX.test(dateRaw) ? dateRaw : record.date;
+  record.flatNumber = sanitizeText(req.body?.flatNumber, 24);
+  record.vendor = sanitizeText(req.body?.vendor, 100);
+  record.paymentMode = PAYMENT_MODES.includes(req.body?.paymentMode as PaymentMode)
+    ? (req.body.paymentMode as PaymentMode)
+    : record.paymentMode;
+  record.notes = sanitizeText(req.body?.notes, 240);
+  record.updatedAt = new Date().toISOString();
+
+  vault.persist(apartment.id);
+  res.json({ transaction: record, security: vault.getSecurityMetadata(apartment) });
+});
+
+app.delete('/api/corpus/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+  const apartment = req.apartment!;
+  if (!Array.isArray(apartment.corpusTransactions)) {
+    apartment.corpusTransactions = [];
+  }
+  const idx = apartment.corpusTransactions.findIndex((c) => c.id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Corpus entry not found.' });
+    return;
+  }
+  const [removed] = apartment.corpusTransactions.splice(idx, 1);
+  vault.persist(apartment.id);
+  res.json({ deletedId: removed.id, security: vault.getSecurityMetadata(apartment) });
+});
 
 // ---------- Exportable Monthly Financial Statement CSV ----------
 
@@ -831,12 +934,20 @@ app.get('/api/export/csv', requireAuth, (req: AuthenticatedRequest, res) => {
     return;
   }
 
+  const corpusList = apartment.corpusTransactions ?? [];
   const monthPayments = apartment.payments.filter((p) => p.month === month);
   const monthExpenses = apartment.expenses.filter((e) => e.month === month);
+  const monthCorpus = corpusList.filter((c) => c.month === month);
 
   const totalCollected = monthPayments.reduce((sum, p) => sum + p.paidAmount, 0);
   const totalBilled = monthPayments.reduce((sum, p) => sum + p.dueAmount, 0);
   const totalExpenses = monthExpenses.reduce((sum, e) => sum + e.amount, 0);
+  const totalCorpusAdded = monthCorpus
+    .filter((c) => c.type === 'addition')
+    .reduce((sum, c) => sum + c.amount, 0);
+  const totalCorpusExpenses = monthCorpus
+    .filter((c) => c.type === 'expense')
+    .reduce((sum, c) => sum + c.amount, 0);
   const netBalance = totalCollected - totalExpenses;
 
   const priorIncome = apartment.payments
@@ -845,7 +956,18 @@ app.get('/api/export/csv', requireAuth, (req: AuthenticatedRequest, res) => {
   const priorExpenses = apartment.expenses
     .filter((e) => e.month <= month)
     .reduce((sum, e) => sum + e.amount, 0);
-  const closingCorpus = apartment.settings.openingCorpus + priorIncome - priorExpenses;
+  const priorCorpusAdded = corpusList
+    .filter((c) => c.month <= month && c.type === 'addition')
+    .reduce((sum, c) => sum + c.amount, 0);
+  const priorCorpusExpenses = corpusList
+    .filter((c) => c.month <= month && c.type === 'expense')
+    .reduce((sum, c) => sum + c.amount, 0);
+  const closingCorpus =
+    apartment.settings.openingCorpus +
+    priorIncome -
+    priorExpenses +
+    priorCorpusAdded -
+    priorCorpusExpenses;
 
   const lines: string[] = [];
   lines.push(
@@ -918,7 +1040,25 @@ app.get('/api/export/csv', requireAuth, (req: AuthenticatedRequest, res) => {
   }
   lines.push(['TOTAL EXPENSES', '', '', '', '', '', '', totalExpenses].map(escapeCsvCell).join(','));
   lines.push('');
-  lines.push('3. MONTHLY SUMMARY');
+  lines.push('3. CORPUS FUND & CORPUS EXPENSES');
+  lines.push(['Type', 'Description', 'Date', 'Flat / Vendor', 'Mode', 'Notes', 'Amount (Rs.)'].join(','));
+  for (const crp of monthCorpus) {
+    lines.push(
+      [
+        escapeCsvCell(crp.type === 'addition' ? 'Corpus Fund Added' : 'Corpus Expense'),
+        escapeCsvCell(crp.title),
+        escapeCsvCell(crp.date),
+        escapeCsvCell(crp.flatNumber ? `Flat ${crp.flatNumber}` : crp.vendor || '-'),
+        escapeCsvCell(crp.paymentMode),
+        escapeCsvCell(crp.notes || '-'),
+        escapeCsvCell(crp.type === 'addition' ? crp.amount : -crp.amount),
+      ].join(',')
+    );
+  }
+  lines.push(['CORPUS FUND ADDED', '', '', '', '', '', totalCorpusAdded].map(escapeCsvCell).join(','));
+  lines.push(['CORPUS EXPENSES', '', '', '', '', '', totalCorpusExpenses].map(escapeCsvCell).join(','));
+  lines.push('');
+  lines.push('4. MONTHLY SUMMARY');
   lines.push(['Income (Rs.)', totalCollected].map(escapeCsvCell).join(','));
   lines.push(['Expenses (Rs.)', totalExpenses].map(escapeCsvCell).join(','));
   lines.push(
@@ -926,6 +1066,8 @@ app.get('/api/export/csv', requireAuth, (req: AuthenticatedRequest, res) => {
       .map(escapeCsvCell)
       .join(',')
   );
+  lines.push(['Corpus Fund Added (Rs.)', totalCorpusAdded].map(escapeCsvCell).join(','));
+  lines.push(['Corpus Expenses (Rs.)', totalCorpusExpenses].map(escapeCsvCell).join(','));
   lines.push([`Corpus Till ${month} (Rs.)`, closingCorpus].map(escapeCsvCell).join(','));
 
   const safeCode = apartment.code.replace(/[^A-Za-z0-9_-]/g, '');

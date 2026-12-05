@@ -125,6 +125,24 @@ export function exportStandaloneHtmlStatement(
           .join('\n')
       : `<tr><td colspan="3" class="empty">No expenses recorded for ${escapeHtml(formatMonthLabel(month))}.</td></tr>`;
 
+  const corpusRowsHtml =
+    metrics.monthCorpusTransactions.length > 0
+      ? metrics.monthCorpusTransactions
+          .map(
+            (crp) => `
+          <tr>
+            <td class="exp-title">${escapeHtml(crp.title)}</td>
+            <td class="exp-meta">${escapeHtml(
+              crp.type === 'addition' ? 'Corpus Fund Added' : 'Corpus Expense'
+            )} · ${escapeHtml(formatDisplayDate(crp.date))}${
+              crp.flatNumber ? ` · Flat ${escapeHtml(crp.flatNumber)}` : crp.vendor ? ` · ${escapeHtml(crp.vendor)}` : ''
+            }</td>
+            <td class="amount">${crp.type === 'addition' ? '+' : '-'} ${escapeHtml(formatRs(crp.amount))}</td>
+          </tr>`
+          )
+          .join('\n')
+      : `<tr><td colspan="3" class="empty">No corpus fund additions or corpus expenses recorded for ${escapeHtml(formatMonthLabel(month))}.</td></tr>`;
+
   const topTwo = metrics.categoryBreakdown
     .slice(0, 2)
     .map(
@@ -196,12 +214,27 @@ export function exportStandaloneHtmlStatement(
       <span class="amount">${escapeHtml(formatRs(metrics.totalExpenses))}</span>
     </div>
 
+    <h2>3. CORPUS FUND &amp; CORPUS EXPENSES</h2>
+    <table class="expense-table">
+      <tbody>
+        ${corpusRowsHtml}
+      </tbody>
+    </table>
+    <div class="total-bar total-income">
+      <span>CORPUS ADDED: ${escapeHtml(formatRs(metrics.totalCorpusAdded))} · CORPUS EXPENSES: ${escapeHtml(formatRs(metrics.totalCorpusExpenses))}</span>
+      <span class="amount">Net: ${escapeHtml(formatRs(metrics.netCorpusActivity))}</span>
+    </div>
+
     <div class="summary-box">
-      <h3>3. SUMMARY</h3>
+      <h3>4. SUMMARY</h3>
       <div class="summary-line">
         Income: <strong>${escapeHtml(formatRs(metrics.totalCollected))}</strong> ·
         Expenses: <strong>${escapeHtml(formatRs(metrics.totalExpenses))}</strong> ·
         ${escapeHtml(netLabel)}: <strong>${escapeHtml(formatRs(metrics.netBalance))}</strong>
+      </div>
+      <div class="summary-line">
+        Corpus Added: <strong>${escapeHtml(formatRs(metrics.totalCorpusAdded))}</strong> ·
+        Corpus Expenses: <strong>${escapeHtml(formatRs(metrics.totalCorpusExpenses))}</strong>
       </div>
       <div class="summary-line corpus">
         Corpus Till ${escapeHtml(formatShortMonth(month))}: ${escapeHtml(formatRsSlash(metrics.closingCorpusTillMonth))}
