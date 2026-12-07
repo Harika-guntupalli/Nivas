@@ -50,7 +50,12 @@ export function SecurityView({
     setSettingsMsg(null);
     setSavingSettings(true);
     try {
-      await onSaveSettings(formSettings);
+      await onSaveSettings({
+        ...settings,
+        ...formSettings,
+        waterRatePerUnit: settings.waterRatePerUnit,
+        waterBillingMode: settings.waterBillingMode,
+      });
       setSettingsMsg('Building profile and corpus settings saved to encrypted vault.');
     } catch (err) {
       setSettingsErr(err instanceof Error ? err.message : 'Unable to save building settings.');

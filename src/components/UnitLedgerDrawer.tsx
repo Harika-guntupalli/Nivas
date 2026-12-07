@@ -1,19 +1,31 @@
 import React, { useMemo, useState } from 'react';
-import { Download, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { Download, Droplets, Pencil, Plus, Trash2, X } from 'lucide-react';
 import {
   PAYMENT_MODES,
+  type LedgerDataset,
   type PaymentMode,
   type PaymentRecord,
   type PaymentStatus,
   type UnitRecord,
   type UserRole,
+  type WaterReadingRecord,
 } from '../types/ledger';
-import { formatDisplayDate, formatRs, formatShortMonth } from '../lib/format';
+import {
+  computeReadingWaterCharge,
+  computeWaterMonthSummary,
+  computeWaterUsage,
+  formatDisplayDate,
+  formatMeterReading,
+  formatRs,
+  formatShortMonth,
+} from '../lib/format';
 import { exportPaymentHistoryCsv } from '../lib/exportUtils';
 
 interface UnitLedgerDrawerProps {
+  dataset: LedgerDataset;
   unit: UnitRecord | null;
   payments: PaymentRecord[];
+  waterReadings: WaterReadingRecord[];
   defaultMonth: string;
   role: UserRole;
   onClose: () => void;
@@ -27,11 +39,16 @@ interface UnitLedgerDrawerProps {
     payload: Omit<PaymentRecord, 'id' | 'unitId' | 'flatNumber' | 'updatedAt'>
   ) => Promise<void>;
   onDeletePayment: (payment: PaymentRecord) => Promise<void>;
+  onAddWaterReading: (unitId: string) => void;
+  onEditWaterReading: (reading: WaterReadingRecord, focusEndReading?: boolean) => void;
+  onDeleteWaterReading: (reading: WaterReadingRecord) => void;
 }
 
 export function UnitLedgerDrawer({
+  dataset,
   unit,
   payments,
+  waterReadings,
   defaultMonth,
   role,
   onClose,
@@ -40,6 +57,9 @@ export function UnitLedgerDrawer({
   onCreatePayment,
   onUpdatePayment,
   onDeletePayment,
+  onAddWaterReading,
+  onEditWaterReading,
+  onDeleteWaterReading,
 }: UnitLedgerDrawerProps) {
   const isAdmin = role === 'admin';
   const [formOpen, setFormOpen] = useState(false);
@@ -62,6 +82,17 @@ export function UnitLedgerDrawer({
       .filter((p) => p.unitId === unit.id)
       .sort((a, b) => b.month.localeCompare(a.month) || b.paidDate.localeCompare(a.paidDate));
   }, [unit, payments]);
+
+  const unitWaterReadings = useMemo(() => {
+    if (!unit) return [];
+    return waterReadings
+      .filter((w) => w.unitId === unit.id)
+      .sort(
+        (a, b) =>
+          b.month.localeCompare(a.month) ||
+          a.meterName.localeCompare(b.meterName, undefined, { numeric: true })
+      );
+  }, [unit, waterReadings]);
 
   if (!unit) return null;
 
@@ -523,6 +554,134 @@ export function UnitLedgerDrawer({
                 )}
               </tbody>
             </table>
+          </div>
+
+          {/* Per-Flat Water Meter Readings Section */}
+          <div className="pt-4 border-t border-slate-200 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <Droplets className="w-4 h-4 text-[#1B365D]" />
+                <span>Water Meter Readings</span>
+              </h4>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => onAddWaterReading(unit.id)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#1B365D] text-white hover:bg-[#142A4A] cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Meter Reading</span>
+                </button>
+              )}
+            </div>
+
+            <div className="border border-slate-200 rounded-md overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                    <th className="py-2.5 px-3">Month &amp; Meter</th>
+                    <th className="py-2.5 px-3 text-right">Start</th>
+                    <th className="py-2.5 px-3 text-right">End</th>
+                    <th className="py-2.5 px-3 text-right">Usage</th>
+                    <th className="py-2.5 px-3 text-right">Charge</th>
+                    {isAdmin && <th className="py-2.5 px-3 text-right">Actions</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 text-xs">
+                  {unitWaterReadings.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={isAdmin ? 6 : 5}
+                        className="py-6 px-4 text-center text-slate-500"
+                      >
+                        No water meter readings logged for Flat {unit.flatNumber} yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    unitWaterReadings.map((w) => {
+                      const usage = computeWaterUsage(w);
+                      const monthSummary = computeWaterMonthSummary(dataset, w.month);
+                      const charge = computeReadingWaterCharge(
+                        w,
+                        monthSummary.effectiveRatePerUnit
+                      );
+                      return (
+                        <tr key={w.id} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            <div className="font-medium text-slate-900">
+                              {formatShortMonth(w.month)} · {w.meterName}
+                            </div>
+                            {w.meterNumber && (
+                              <div className="font-mono text-slate-500">#{w.meterNumber}</div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                            <div className="font-semibold text-slate-900">
+                              {formatMeterReading(w.startReading)}
+                            </div>
+                            <div className="text-slate-400">{formatDisplayDate(w.startDate)}</div>
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                            {w.endReading !== null ? (
+                              <>
+                                <div className="font-semibold text-slate-900">
+                                  {formatMeterReading(w.endReading)}
+                                </div>
+                                <div className="text-slate-400">
+                                  {formatDisplayDate(w.endDate)}
+                                </div>
+                              </>
+                            ) : isAdmin ? (
+                              <button
+                                type="button"
+                                onClick={() => onEditWaterReading(w, true)}
+                                className="px-2 py-0.5 rounded border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 font-sans font-medium cursor-pointer"
+                              >
+                                Enter End
+                              </button>
+                            ) : (
+                              <span className="text-amber-700">Pending</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-[#1B365D] whitespace-nowrap">
+                            {usage !== null
+                              ? `${formatMeterReading(usage)} ${w.unitLabel}`
+                              : '—'}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums text-slate-900 whitespace-nowrap">
+                            {charge !== null && monthSummary.effectiveRatePerUnit > 0
+                              ? formatRs(charge)
+                              : '—'}
+                          </td>
+                          {isAdmin && (
+                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => onEditWaterReading(w, false)}
+                                  className="p-1 text-slate-500 hover:text-[#1B365D] cursor-pointer"
+                                  aria-label="Edit water reading"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteWaterReading(w)}
+                                  className="p-1 text-slate-500 hover:text-red-700 cursor-pointer"
+                                  aria-label="Delete water reading"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </aside>

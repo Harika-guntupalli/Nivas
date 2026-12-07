@@ -10,6 +10,7 @@ import type {
   SessionPayload,
   UnitRecord,
   UserRole,
+  WaterReadingRecord,
 } from '../types/ledger';
 
 export class ApiError extends Error {
@@ -323,6 +324,64 @@ export const api = {
     return requestJson(`/api/corpus/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       token,
+    });
+  },
+
+  createWaterReading(
+    token: string,
+    reading: Omit<WaterReadingRecord, 'id' | 'flatNumber' | 'updatedAt'>
+  ): Promise<{
+    reading: WaterReadingRecord;
+    security: SecurityMetadata;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
+    return requestJson('/api/water-readings', { method: 'POST', token, body: reading });
+  },
+
+  updateWaterReading(
+    token: string,
+    id: string,
+    reading: Omit<WaterReadingRecord, 'id' | 'flatNumber' | 'updatedAt'>
+  ): Promise<{
+    reading: WaterReadingRecord;
+    security: SecurityMetadata;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
+    return requestJson(`/api/water-readings/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      token,
+      body: reading,
+    });
+  },
+
+  deleteWaterReading(
+    token: string,
+    id: string
+  ): Promise<{
+    deletedId: string;
+    security: SecurityMetadata;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
+    return requestJson(`/api/water-readings/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      token,
+    });
+  },
+
+  carryForwardWaterReadings(
+    token: string,
+    sourceMonth: string,
+    targetMonth: string
+  ): Promise<{
+    createdCount: number;
+    readings: WaterReadingRecord[];
+    security: SecurityMetadata;
+    encryptedRecord: EncryptedApartmentEnvelope | null;
+  }> {
+    return requestJson('/api/water-readings/carry-forward', {
+      method: 'POST',
+      token,
+      body: { sourceMonth, targetMonth },
     });
   },
 

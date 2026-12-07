@@ -3,6 +3,7 @@ import {
   Check,
   Clock,
   Download,
+  Droplets,
   FileImage,
   Pencil,
   Plus,
@@ -18,11 +19,17 @@ import type {
   LedgerDataset,
   UnitRecord,
   UserRole,
+  WaterReadingRecord,
 } from '../types/ledger';
 import {
   computeMonthlyMetrics,
+  computeReadingWaterCharge,
+  computeWaterMonthSummary,
+  computeWaterUsage,
   formatDisplayDate,
+  formatMeterReading,
   formatMonthLabel,
+  formatRatePerUnit,
   formatRs,
   formatRsSlash,
   formatShortMonth,
@@ -45,6 +52,10 @@ interface MonthlySheetViewProps {
   onAddCorpus: (defaultType: CorpusTransactionType) => void;
   onEditCorpus: (tx: CorpusTransactionRecord) => void;
   onDeleteCorpus: (tx: CorpusTransactionRecord) => void;
+  onAddWaterReading: (defaultUnitId?: string | null) => void;
+  onEditWaterReading: (reading: WaterReadingRecord, focusEndReading?: boolean) => void;
+  onDeleteWaterReading: (reading: WaterReadingRecord) => void;
+  onOpenWaterTab: () => void;
   onGenerateMonthDues: () => Promise<void>;
   onCopyRecurringExpenses: (sourceMonth: string) => Promise<void>;
   onDownloadCsv: () => Promise<void>;
@@ -66,6 +77,10 @@ export function MonthlySheetView({
   onAddCorpus,
   onEditCorpus,
   onDeleteCorpus,
+  onAddWaterReading,
+  onEditWaterReading,
+  onDeleteWaterReading,
+  onOpenWaterTab,
   onGenerateMonthDues,
   onCopyRecurringExpenses,
   onDownloadCsv,
@@ -76,6 +91,7 @@ export function MonthlySheetView({
   const [collectionFilter, setCollectionFilter] = useState<'all' | 'paid' | 'pending'>('all');
 
   const metrics = computeMonthlyMetrics(dataset, month);
+  const waterSummary = computeWaterMonthSummary(dataset, month);
   const isAdmin = role === 'admin';
   const visibleFlatRows = metrics.flatRows.filter((row) => {
     if (collectionFilter === 'paid') return row.status === 'paid';
@@ -206,6 +222,14 @@ export function MonthlySheetView({
               >
                 <Plus className="w-3.5 h-3.5 shrink-0" />
                 <span>Add Expense</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenWaterTab}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-md border border-[#1B365D]/40 text-[#1B365D] bg-white hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Droplets className="w-3.5 h-3.5 shrink-0" />
+                <span>Water Meters</span>
               </button>
             </>
           )}
@@ -804,6 +828,265 @@ export function MonthlySheetView({
             Corpus Till {formatShortMonth(month)}:{' '}
             <span className="font-mono">{formatRsSlash(metrics.closingCorpusTillMonth)}</span>
           </div>
+        </section>
+
+        {/* Section 5: Water Meter Usage by Flat */}
+        <section className="mt-8">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+            <div>
+              <h3 className="text-sm font-bold text-[#1B365D] tracking-wide">
+                5. WATER METER USAGE &amp; CALCULATION — START &amp; END OF MONTH
+              </h3>
+              <p className="no-print text-xs text-slate-500 mt-0.5">
+                {waterSummary.effectiveRatePerUnit > 0 ? (
+                  <>
+                    Calculated at{' '}
+                    <strong className="font-mono text-[#1B365D]">
+                      {formatRatePerUnit(waterSummary.effectiveRatePerUnit)} /{' '}
+                      {waterSummary.primaryUnitLabel}
+                    </strong>{' '}
+                    (
+                    {waterSummary.billingMode === 'tanker_split'
+                      ? `split from ${formatRs(waterSummary.monthWaterTankerExpense)} Water Tanker bill`
+                      : 'fixed unit rate'}
+                    ).
+                  </>
+                ) : (
+                  'Record start-of-month and end-of-month meter counts per flat. Set a unit rate or Water Tanker split in Water Meters to calculate bills.'
+                )}
+              </p>
+            </div>
+
+            <div className="no-print flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={onOpenWaterTab}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Droplets className="w-3.5 h-3.5 text-[#1B365D] shrink-0" />
+                <span>Water Calculator &amp; Ledger</span>
+              </button>
+              {isAdmin && dataset.units.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onAddWaterReading(null)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#1B365D] text-white hover:bg-[#142A4A] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>Add Meter Reading</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="border border-slate-200 rounded-xs overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                  <th className="py-2.5 px-3.5">Flat</th>
+                  <th className="py-2.5 px-3.5">Meter</th>
+                  <th className="py-2.5 px-3.5 text-right whitespace-nowrap">Start of Month</th>
+                  <th className="py-2.5 px-3.5 text-right whitespace-nowrap">End of Month</th>
+                  <th className="py-2.5 px-3.5 text-right whitespace-nowrap">Unit Usage</th>
+                  <th className="py-2.5 px-3.5 text-right whitespace-nowrap">Share</th>
+                  <th className="py-2.5 px-3.5 text-right whitespace-nowrap">Water Charge</th>
+                  {isAdmin && (
+                    <th className="no-print py-2.5 px-3.5 text-right whitespace-nowrap">
+                      Actions
+                    </th>
+                  )}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 text-sm">
+                {waterSummary.flatGroups.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={isAdmin ? 8 : 7}
+                      className="py-7 px-4 text-center text-slate-500 text-xs"
+                    >
+                      Add flats first to record monthly start and end water meter readings.
+                    </td>
+                  </tr>
+                ) : (
+                  waterSummary.flatGroups.map((group) => {
+                    if (group.readings.length === 0) {
+                      return (
+                        <tr
+                          key={`sheet-water-empty-${group.unitId}`}
+                          className="hover:bg-slate-50/70 transition-colors"
+                        >
+                          <td className="py-2.5 px-3.5 font-mono font-medium text-slate-900 whitespace-nowrap">
+                            Flat {group.flatNumber}
+                          </td>
+                          <td className="py-2.5 px-3.5 text-xs text-slate-400">
+                            Not recorded yet
+                          </td>
+                          <td className="py-2.5 px-3.5 text-right font-mono text-xs text-slate-400">
+                            —
+                          </td>
+                          <td className="py-2.5 px-3.5 text-right font-mono text-xs text-slate-400">
+                            —
+                          </td>
+                          <td className="py-2.5 px-3.5 text-right font-mono text-xs text-slate-400">
+                            —
+                          </td>
+                          <td className="py-2.5 px-3.5 text-right font-mono text-xs text-slate-400">
+                            —
+                          </td>
+                          <td className="py-2.5 px-3.5 text-right font-mono text-xs text-slate-400">
+                            —
+                          </td>
+                          {isAdmin && (
+                            <td className="no-print py-2.5 px-3.5 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => onAddWaterReading(group.unitId)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border border-[#1B365D] text-[#1B365D] bg-white hover:bg-slate-50 cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" />
+                                <span>Note Start Reading</span>
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    }
+
+                    return group.readings.map((reading, idx) => {
+                      const usage = computeWaterUsage(reading);
+                      const sharePct =
+                        usage !== null && waterSummary.totalUsageCombined > 0
+                          ? Math.round((usage / waterSummary.totalUsageCombined) * 1000) / 10
+                          : null;
+                      const charge = computeReadingWaterCharge(
+                        reading,
+                        waterSummary.effectiveRatePerUnit
+                      );
+                      return (
+                        <tr
+                          key={`sheet-water-${reading.id}`}
+                          className="hover:bg-slate-50/80 transition-colors"
+                        >
+                          <td className="py-2.5 px-3.5 font-mono font-medium text-slate-900 whitespace-nowrap">
+                            {idx === 0 ? `Flat ${group.flatNumber}` : ''}
+                          </td>
+                          <td className="py-2.5 px-3.5 text-xs text-slate-700">
+                            <span className="font-medium text-slate-900">{reading.meterName}</span>
+                            {reading.meterNumber && (
+                              <span className="ml-1.5 font-mono text-slate-500">
+                                #{reading.meterNumber}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3.5 text-right font-mono tabular-nums whitespace-nowrap">
+                            <span className="font-semibold text-slate-900">
+                              {formatMeterReading(reading.startReading)}
+                            </span>
+                            <span className="ml-1.5 text-xs text-slate-400">
+                              ({formatDisplayDate(reading.startDate)})
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3.5 text-right font-mono tabular-nums whitespace-nowrap">
+                            {reading.endReading !== null ? (
+                              <>
+                                <span className="font-semibold text-slate-900">
+                                  {formatMeterReading(reading.endReading)}
+                                </span>
+                                <span className="ml-1.5 text-xs text-slate-400">
+                                  ({formatDisplayDate(reading.endDate)})
+                                </span>
+                              </>
+                            ) : isAdmin ? (
+                              <button
+                                type="button"
+                                onClick={() => onEditWaterReading(reading, true)}
+                                className="no-print inline-flex items-center px-2 py-0.5 text-xs font-medium rounded border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 cursor-pointer"
+                              >
+                                Enter End Reading
+                              </button>
+                            ) : (
+                              <span className="text-xs text-amber-700">Pending</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3.5 text-right font-mono font-semibold tabular-nums whitespace-nowrap text-[#1B365D]">
+                            {usage !== null
+                              ? `${formatMeterReading(usage)} ${reading.unitLabel}`
+                              : '—'}
+                          </td>
+                          <td className="py-2.5 px-3.5 text-right font-mono text-xs tabular-nums text-slate-600 whitespace-nowrap">
+                            {sharePct !== null ? `${sharePct.toFixed(1)}%` : '—'}
+                          </td>
+                          <td className="py-2.5 px-3.5 text-right font-mono font-semibold tabular-nums whitespace-nowrap text-slate-900">
+                            {charge !== null && waterSummary.effectiveRatePerUnit > 0
+                              ? formatRs(charge)
+                              : '—'}
+                          </td>
+                          {isAdmin && (
+                            <td className="no-print py-2.5 px-3.5 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                {idx === 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onAddWaterReading(group.unitId)}
+                                    className="px-2 py-1 text-xs font-medium rounded border border-slate-200 text-slate-600 hover:text-[#1B365D] hover:border-[#1B365D] cursor-pointer"
+                                  >
+                                    + Meter
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => onEditWaterReading(reading, false)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border border-slate-200 text-slate-700 hover:text-[#1B365D] hover:border-[#1B365D] cursor-pointer"
+                                  aria-label={`Edit water reading for Flat ${reading.flatNumber}`}
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                  <span>Edit</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteWaterReading(reading)}
+                                  className="p-1 text-slate-500 hover:text-red-700 rounded cursor-pointer"
+                                  aria-label={`Delete water reading for Flat ${reading.flatNumber}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    });
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {waterSummary.completedMetersCount > 0 && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[#EFF6FF] border border-[#1B365D] rounded-xs text-xs sm:text-sm">
+              <span className="font-bold text-[#1B365D] tracking-wide">
+                TOTAL WATER USAGE ({waterSummary.completedMetersCount} COMPLETED{' '}
+                {waterSummary.completedMetersCount === 1 ? 'METER' : 'METERS'})
+              </span>
+              <div className="flex flex-wrap items-center gap-3 font-mono font-bold text-[#1B365D] tabular-nums">
+                <span>
+                  {waterSummary.usageByUnit.length > 1
+                    ? waterSummary.usageByUnit
+                        .map((u) => `${formatMeterReading(u.total)} ${u.unitLabel}`)
+                        .join(' · ')
+                    : `${formatMeterReading(waterSummary.totalUsageCombined)} ${waterSummary.primaryUnitLabel}`}
+                </span>
+                {waterSummary.effectiveRatePerUnit > 0 && (
+                  <>
+                    <span className="text-slate-300" aria-hidden="true">
+                      ·
+                    </span>
+                    <span>{formatRs(waterSummary.totalWaterCharge)}</span>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
         </section>
 
         {/* Expense Share Breakdown & Sheet Footer */}

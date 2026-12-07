@@ -1,8 +1,18 @@
-import type { LedgerDataset, PaymentRecord, UnitRecord } from '../types/ledger';
+import type {
+  LedgerDataset,
+  PaymentRecord,
+  UnitRecord,
+  WaterReadingRecord,
+} from '../types/ledger';
 import {
   computeMonthlyMetrics,
+  computeReadingWaterCharge,
+  computeWaterMonthSummary,
+  computeWaterUsage,
   formatDisplayDate,
+  formatMeterReading,
   formatMonthLabel,
+  formatRatePerUnit,
   formatRs,
   formatRsSlash,
   formatShortMonth,
@@ -87,11 +97,122 @@ export function exportPaymentHistoryCsv(
   triggerFileDownload(blob, filename);
 }
 
+export function exportWaterUsageCsv(
+  readings: WaterReadingRecord[],
+  units: UnitRecord[],
+  month: string,
+  buildingName: string,
+  effectiveRatePerUnit = 0
+): void {
+  const unitMap = new Map(units.map((u) => [u.id, u]));
+  const lines: string[] = [];
+  lines.push(
+    [
+      escapeCsvCell('WATER METER USAGE & BILL REPORT'),
+      escapeCsvCell(buildingName),
+      escapeCsvCell(month),
+    ].join(',')
+  );
+  lines.push('');
+  lines.push(
+    [
+      'Month',
+      'Flat',
+      'Resident',
+      'Meter Name',
+      'Meter No',
+      'Start Date',
+      'Start Reading',
+      'End Date',
+      'End Reading',
+      'Usage Count',
+      'Unit',
+      'Usage Share (%)',
+      'Rate (Rs./Unit)',
+      'Water Charge (Rs.)',
+      'Status',
+      'Notes',
+    ].join(',')
+  );
+
+  const sorted = [...readings].sort(
+    (a, b) =>
+      a.flatNumber.localeCompare(b.flatNumber, undefined, { numeric: true }) ||
+      a.meterName.localeCompare(b.meterName, undefined, { numeric: true })
+  );
+
+  const totalUsage = sorted.reduce((sum, r) => sum + (computeWaterUsage(r) ?? 0), 0);
+  let totalCharge = 0;
+
+  for (const r of sorted) {
+    const unit = unitMap.get(r.unitId);
+    const resident = unit
+      ? unit.occupancyType === 'tenant' && unit.tenantName
+        ? `${unit.tenantName} (Tenant)`
+        : unit.ownerName
+      : '-';
+    const usage = computeWaterUsage(r);
+    const sharePct =
+      usage !== null && totalUsage > 0
+        ? Math.round((usage / totalUsage) * 1000) / 10
+        : null;
+    const charge = computeReadingWaterCharge(r, effectiveRatePerUnit);
+    if (charge !== null) totalCharge += charge;
+    lines.push(
+      [
+        r.month,
+        `Flat ${r.flatNumber}`,
+        resident,
+        r.meterName,
+        r.meterNumber || '-',
+        r.startDate || '-',
+        r.startReading,
+        r.endDate || '-',
+        r.endReading !== null ? r.endReading : 'Pending',
+        usage !== null ? usage : 'Awaiting End',
+        r.unitLabel,
+        sharePct !== null ? `${sharePct.toFixed(1)}%` : '-',
+        Math.round(effectiveRatePerUnit * 10000) / 10000,
+        charge !== null && effectiveRatePerUnit > 0 ? charge : '-',
+        usage !== null ? 'Completed' : 'Awaiting End Reading',
+        r.notes || '',
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+  }
+
+  lines.push(
+    [
+      'TOTAL COMPLETED USAGE & CHARGES',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      Math.round(totalUsage * 100) / 100,
+      '',
+      totalUsage > 0 ? '100%' : '-',
+      Math.round(effectiveRatePerUnit * 10000) / 10000,
+      effectiveRatePerUnit > 0 ? Math.round(totalCharge * 100) / 100 : '-',
+    ]
+      .map(escapeCsvCell)
+      .join(',')
+  );
+
+  const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  triggerFileDownload(blob, `water-meter-usage-${month}.csv`);
+}
+
 export function exportStandaloneHtmlStatement(
   dataset: LedgerDataset,
   month: string
 ): void {
   const metrics = computeMonthlyMetrics(dataset, month);
+  const waterSummary = computeWaterMonthSummary(dataset, month);
   const half = Math.ceil(metrics.flatRows.length / 2);
   const leftFlats = metrics.flatRows.slice(0, half);
   const rightFlats = metrics.flatRows.slice(half);
@@ -150,6 +271,77 @@ export function exportStandaloneHtmlStatement(
         `${escapeHtml(item.label)} = ${escapeHtml(formatRs(item.amount))} (${item.percentage.toFixed(1)}%)`
     )
     .join(' · ');
+
+  const waterSectionHtml =
+    waterSummary.monthReadings.length > 0
+      ? `
+    <h2>5. WATER METER USAGE &amp; CALCULATION BY FLAT${
+      waterSummary.effectiveRatePerUnit > 0
+        ? ` — ${escapeHtml(formatRatePerUnit(waterSummary.effectiveRatePerUnit))} / ${escapeHtml(waterSummary.primaryUnitLabel)}`
+        : ''
+    }</h2>
+    <table class="expense-table">
+      <thead>
+        <tr>
+          <th style="text-align:left;background:#f8fafc;border:1px solid #e2e8f0;padding:8px 12px;font-size:12px;">Flat</th>
+          <th style="text-align:left;background:#f8fafc;border:1px solid #e2e8f0;padding:8px 12px;font-size:12px;">Meter</th>
+          <th style="text-align:right;background:#f8fafc;border:1px solid #e2e8f0;padding:8px 12px;font-size:12px;">Start Reading</th>
+          <th style="text-align:right;background:#f8fafc;border:1px solid #e2e8f0;padding:8px 12px;font-size:12px;">End Reading</th>
+          <th style="text-align:right;background:#f8fafc;border:1px solid #e2e8f0;padding:8px 12px;font-size:12px;">Unit Usage</th>
+          <th style="text-align:right;background:#f8fafc;border:1px solid #e2e8f0;padding:8px 12px;font-size:12px;">Share</th>
+          <th style="text-align:right;background:#f8fafc;border:1px solid #e2e8f0;padding:8px 12px;font-size:12px;">Water Charge</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${waterSummary.monthReadings
+          .map((w) => {
+            const usage = computeWaterUsage(w);
+            const sharePct =
+              usage !== null && waterSummary.totalUsageCombined > 0
+                ? Math.round((usage / waterSummary.totalUsageCombined) * 1000) / 10
+                : null;
+            const charge = computeReadingWaterCharge(w, waterSummary.effectiveRatePerUnit);
+            return `
+          <tr>
+            <td class="flat-name">Flat ${escapeHtml(w.flatNumber)}</td>
+            <td class="exp-meta">${escapeHtml(w.meterName)}${w.meterNumber ? ` (#${escapeHtml(w.meterNumber)})` : ''}</td>
+            <td class="amount">${escapeHtml(formatMeterReading(w.startReading))} <span class="exp-meta">(${escapeHtml(formatDisplayDate(w.startDate))})</span></td>
+            <td class="amount">${
+              w.endReading !== null
+                ? `${escapeHtml(formatMeterReading(w.endReading))} <span class="exp-meta">(${escapeHtml(formatDisplayDate(w.endDate))})</span>`
+                : '<span class="exp-meta">Pending</span>'
+            }</td>
+            <td class="amount">${
+              usage !== null
+                ? `${escapeHtml(formatMeterReading(usage))} ${escapeHtml(w.unitLabel)}`
+                : '<span class="exp-meta">Awaiting End</span>'
+            }</td>
+            <td class="amount">${sharePct !== null ? `${sharePct.toFixed(1)}%` : '—'}</td>
+            <td class="amount">${
+              charge !== null && waterSummary.effectiveRatePerUnit > 0
+                ? escapeHtml(formatRs(charge))
+                : '—'
+            }</td>
+          </tr>`;
+          })
+          .join('\n')}
+      </tbody>
+    </table>
+    <div class="total-bar total-income">
+      <span>TOTAL WATER USAGE (${waterSummary.completedMetersCount} COMPLETED METERS)</span>
+      <span class="amount">${escapeHtml(
+        waterSummary.usageByUnit.length > 1
+          ? waterSummary.usageByUnit
+              .map((u) => `${formatMeterReading(u.total)} ${u.unitLabel}`)
+              .join(' · ')
+          : `${formatMeterReading(waterSummary.totalUsageCombined)} ${waterSummary.primaryUnitLabel}`
+      )}${
+        waterSummary.effectiveRatePerUnit > 0
+          ? ` · ${escapeHtml(formatRs(waterSummary.totalWaterCharge))}`
+          : ''
+      }</span>
+    </div>`
+      : '';
 
   const netLabel = metrics.netBalance >= 0 ? 'Surplus C/F' : 'Deficit C/F';
   const html = `<!doctype html>
@@ -240,6 +432,8 @@ export function exportStandaloneHtmlStatement(
         Corpus Till ${escapeHtml(formatShortMonth(month))}: ${escapeHtml(formatRsSlash(metrics.closingCorpusTillMonth))}
       </div>
     </div>
+
+    ${waterSectionHtml}
 
     <div class="footer">
       ${topTwo ? `<div>${topTwo}</div>` : ''}

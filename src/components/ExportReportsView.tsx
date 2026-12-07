@@ -1,8 +1,10 @@
 import React from 'react';
-import { Download, FileSpreadsheet, FileText, Printer } from 'lucide-react';
+import { Download, Droplets, FileSpreadsheet, FileText, Printer } from 'lucide-react';
 import type { LedgerDataset } from '../types/ledger';
 import {
   computeMonthlyMetrics,
+  computeWaterMonthSummary,
+  formatMeterReading,
   formatMonthLabel,
   formatRs,
   formatShortMonth,
@@ -11,6 +13,7 @@ import {
 import {
   exportPaymentHistoryCsv,
   exportStandaloneHtmlStatement,
+  exportWaterUsageCsv,
 } from '../lib/exportUtils';
 
 interface ExportReportsViewProps {
@@ -32,6 +35,7 @@ export function ExportReportsView({
 }: ExportReportsViewProps) {
   const months = getAvailableMonths(dataset);
   const currentMetrics = computeMonthlyMetrics(dataset, selectedMonth);
+  const currentWater = computeWaterMonthSummary(dataset, selectedMonth);
 
   const monthRows = months.map((m) => computeMonthlyMetrics(dataset, m));
 
@@ -69,7 +73,7 @@ export function ExportReportsView({
           </div>
         </div>
 
-        <div className="mt-6 grid grid-cols-1 md:grid-cols-3 gap-6">
+        <div className="mt-6 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
           {/* Option 1: Official CSV Statement */}
           <div className="border border-slate-200 rounded-md p-5 flex flex-col justify-between">
             <div>
@@ -160,6 +164,42 @@ export function ExportReportsView({
             >
               <Download className="w-3.5 h-3.5 shrink-0" />
               <span>Export Payment Log CSV</span>
+            </button>
+          </div>
+
+          {/* Option 4: Water Meter Usage CSV */}
+          <div className="border border-slate-200 rounded-md p-5 flex flex-col justify-between">
+            <div>
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                <Droplets className="w-4 h-4 text-[#1B365D] shrink-0" />
+                <span>Water Meter Usage CSV</span>
+              </div>
+              <p className="mt-2 text-xs text-slate-600 leading-relaxed">
+                Per-flat start-of-month and end-of-month water meter counts with calculated usage
+                totals for {formatMonthLabel(selectedMonth)}.
+              </p>
+              <div className="mt-3 text-xs font-mono text-slate-500 tabular-nums">
+                {currentWater.totalMetersRecorded} meters ·{' '}
+                {formatMeterReading(currentWater.totalUsageCombined)}{' '}
+                {currentWater.primaryUnitLabel}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={currentWater.monthReadings.length === 0}
+              onClick={() =>
+                exportWaterUsageCsv(
+                  currentWater.monthReadings,
+                  dataset.units,
+                  selectedMonth,
+                  dataset.settings.buildingName,
+                  currentWater.effectiveRatePerUnit
+                )
+              }
+              className="mt-5 w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-md border border-slate-300 text-slate-800 bg-white hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span>Export Water CSV</span>
             </button>
           </div>
         </div>

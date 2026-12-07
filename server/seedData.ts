@@ -4,6 +4,7 @@ import type {
   ExpenseRecord,
   PaymentRecord,
   UnitRecord,
+  WaterReadingRecord,
 } from '../src/types/ledger.ts';
 
 export interface VaultCoreData {
@@ -12,6 +13,7 @@ export interface VaultCoreData {
   payments: PaymentRecord[];
   expenses: ExpenseRecord[];
   corpusTransactions: CorpusTransactionRecord[];
+  waterReadings: WaterReadingRecord[];
 }
 
 export function createSeedData(): VaultCoreData {
@@ -23,6 +25,8 @@ export function createSeedData(): VaultCoreData {
     defaultMonthlyFee: 2000,
     openingCorpus: 121408,
     footerNote: 'Prepared from monthly ledger · Please verify & share',
+    waterRatePerUnit: 0,
+    waterBillingMode: 'rate',
   };
 
   // Start with no pre-seeded demo flats, owner names, tenant names, or payments.
@@ -133,6 +137,7 @@ export function createSeedData(): VaultCoreData {
   ];
 
   const corpusTransactions: CorpusTransactionRecord[] = [];
+  const waterReadings: WaterReadingRecord[] = [];
 
-  return { settings, units, payments, expenses, corpusTransactions };
+  return { settings, units, payments, expenses, corpusTransactions, waterReadings };
 }

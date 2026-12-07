@@ -12,6 +12,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Droplets,
   FileSpreadsheet,
   History,
   LogOut,
@@ -51,24 +52,27 @@ import type {
   PaymentRecord,
   SessionPayload,
   UnitRecord,
+  WaterReadingRecord,
 } from './types/ledger';
 import { AuthGate, type ShareableMemberInvite } from './components/AuthGate';
 import { MonthlySheetView } from './components/MonthlySheetView';
 import { UnitsView } from './components/UnitsView';
 import { UnitLedgerDrawer } from './components/UnitLedgerDrawer';
 import { ExpensesView } from './components/ExpensesView';
+import { WaterMeterView } from './components/WaterMeterView';
 import { PaymentHistoryView } from './components/PaymentHistoryView';
 import { ExportReportsView } from './components/ExportReportsView';
 import { SecurityView } from './components/SecurityView';
 import { ExpenseModal } from './components/ExpenseModal';
 import { CorpusModal } from './components/CorpusModal';
+import { WaterReadingModal } from './components/WaterReadingModal';
 import { UnitModal } from './components/UnitModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 
-type NavTab = 'sheet' | 'units' | 'expenses' | 'payments' | 'reports' | 'security';
+type NavTab = 'sheet' | 'units' | 'expenses' | 'water' | 'payments' | 'reports' | 'security';
 
 interface PendingDelete {
-  kind: 'unit' | 'expense' | 'payment' | 'corpus';
+  kind: 'unit' | 'expense' | 'payment' | 'corpus' | 'water';
   id: string;
   title: string;
   description: string;
@@ -105,6 +109,10 @@ export default function App() {
   const [corpusModalOpen, setCorpusModalOpen] = useState(false);
   const [corpusModalType, setCorpusModalType] = useState<CorpusTransactionType>('addition');
   const [editingCorpus, setEditingCorpus] = useState<CorpusTransactionRecord | null>(null);
+  const [waterModalOpen, setWaterModalOpen] = useState(false);
+  const [editingWaterReading, setEditingWaterReading] = useState<WaterReadingRecord | null>(null);
+  const [waterModalDefaultUnitId, setWaterModalDefaultUnitId] = useState<string | null>(null);
+  const [waterModalFocusEnd, setWaterModalFocusEnd] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
@@ -360,6 +368,62 @@ export default function App() {
     await loadLedger(token);
   }
 
+  async function handleSaveWaterReading(
+    payload: Omit<WaterReadingRecord, 'id' | 'flatNumber' | 'updatedAt'>,
+    editingId: string | null
+  ) {
+    if (!token) return;
+    if (editingId) {
+      const res = await api.updateWaterReading(token, editingId, payload);
+      await syncEncryptedRecordToCloud(res.encryptedRecord, 'ledger');
+      showNotice(
+        'success',
+        payload.endReading !== null
+          ? `Updated water meter reading (${payload.meterName}) with end-of-month count.`
+          : `Updated water meter reading (${payload.meterName}).`
+      );
+    } else {
+      const res = await api.createWaterReading(token, payload);
+      await syncEncryptedRecordToCloud(res.encryptedRecord, 'ledger');
+      showNotice(
+        'success',
+        payload.endReading !== null
+          ? `Recorded water meter usage for ${payload.meterName}.`
+          : `Recorded start-of-month water reading for ${payload.meterName}.`
+      );
+    }
+    setSelectedMonth(payload.month);
+    await loadLedger(token);
+  }
+
+  async function handleCarryForwardWaterReadings(sourceMonth: string) {
+    if (!token) return;
+    setBusyAction('carry-water');
+    try {
+      const res = await api.carryForwardWaterReadings(token, sourceMonth, selectedMonth);
+      if (res.createdCount === 0) {
+        showNotice(
+          'success',
+          `All completed meters from ${formatMonthLabel(sourceMonth)} already have start readings in ${formatMonthLabel(selectedMonth)}.`
+        );
+      } else {
+        await syncEncryptedRecordToCloud(res.encryptedRecord, 'ledger');
+        showNotice(
+          'success',
+          `Carried forward ${res.createdCount} closing meter ${res.createdCount === 1 ? 'reading' : 'readings'} as ${formatMonthLabel(selectedMonth)} start readings.`
+        );
+      }
+      await loadLedger(token);
+    } catch (err) {
+      showNotice(
+        'error',
+        err instanceof Error ? err.message : 'Unable to carry forward water meter readings.'
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   async function handleCreatePayment(
     payload: Omit<PaymentRecord, 'id' | 'flatNumber' | 'updatedAt'>
   ) {
@@ -494,6 +558,10 @@ export default function App() {
         const res = await api.deleteCorpusTransaction(token, pendingDelete.id);
         latestRecord = res.encryptedRecord;
         showNotice('success', 'Corpus fund entry deleted.');
+      } else if (pendingDelete.kind === 'water') {
+        const res = await api.deleteWaterReading(token, pendingDelete.id);
+        latestRecord = res.encryptedRecord;
+        showNotice('success', 'Water meter reading deleted.');
       }
       await syncEncryptedRecordToCloud(latestRecord, 'ledger');
       setPendingDelete(null);
@@ -650,6 +718,7 @@ export default function App() {
     { id: 'sheet', label: 'Monthly Sheet', icon: Building2 },
     { id: 'units', label: 'Units & Residents', icon: Users },
     { id: 'expenses', label: 'Expenses & Utilities', icon: Receipt },
+    { id: 'water', label: 'Water Meters', icon: Droplets },
     { id: 'payments', label: 'Payment History', icon: History },
     { id: 'reports', label: 'Export Reports', icon: FileSpreadsheet },
     { id: 'security', label: 'Access & Security', icon: Shield, adminOnly: true },
@@ -840,19 +909,34 @@ export default function App() {
               </button>
             </div>
 
-            {isAdmin && (
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingExpense(null);
-                  setExpenseModalOpen(true);
-                }}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md bg-[#1B365D] text-white hover:bg-[#142A4A] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5 shrink-0" />
-                <span>Add Expense</span>
-              </button>
-            )}
+            {isAdmin &&
+              (activeTab === 'water' && dataset && dataset.units.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingWaterReading(null);
+                    setWaterModalDefaultUnitId(null);
+                    setWaterModalFocusEnd(false);
+                    setWaterModalOpen(true);
+                  }}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md bg-[#1B365D] text-white hover:bg-[#142A4A] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>Add Meter Reading</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingExpense(null);
+                    setExpenseModalOpen(true);
+                  }}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md bg-[#1B365D] text-white hover:bg-[#142A4A] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>Add Expense</span>
+                </button>
+              ))}
           </div>
         </header>
 
@@ -985,6 +1069,27 @@ export default function App() {
                           'This corpus fund entry will be removed and the closing corpus balance will recalculate automatically.',
                       })
                     }
+                    onAddWaterReading={(defaultUnitId) => {
+                      setEditingWaterReading(null);
+                      setWaterModalDefaultUnitId(defaultUnitId ?? null);
+                      setWaterModalFocusEnd(false);
+                      setWaterModalOpen(true);
+                    }}
+                    onEditWaterReading={(reading, focusEnd) => {
+                      setEditingWaterReading(reading);
+                      setWaterModalDefaultUnitId(reading.unitId);
+                      setWaterModalFocusEnd(Boolean(focusEnd));
+                      setWaterModalOpen(true);
+                    }}
+                    onDeleteWaterReading={(reading) =>
+                      setPendingDelete({
+                        kind: 'water',
+                        id: reading.id,
+                        title: `Delete Water Reading for Flat ${reading.flatNumber}?`,
+                        description: `Remove the ${formatMonthLabel(reading.month)} water meter entry (${reading.meterName}) from Flat ${reading.flatNumber}.`,
+                      })
+                    }
+                    onOpenWaterTab={() => setActiveTab('water')}
                     onGenerateMonthDues={() => handleGenerateMonthDues(selectedMonth)}
                     onCopyRecurringExpenses={handleCopyRecurringExpenses}
                     onDownloadCsv={() => handleDownloadCsv(selectedMonth)}
@@ -998,6 +1103,25 @@ export default function App() {
                     selectedMonth={selectedMonth}
                     role={session.role}
                     onOpenLedger={(unit) => setSelectedUnitId(unit.id)}
+                    onOpenWaterForUnit={(unit) => {
+                      const monthReadings = (dataset.waterReadings ?? []).filter(
+                        (w) => w.unitId === unit.id && w.month === selectedMonth
+                      );
+                      if (!isAdmin || monthReadings.length > 1) {
+                        setSelectedUnitId(unit.id);
+                      } else if (monthReadings.length === 1) {
+                        const existing = monthReadings[0];
+                        setEditingWaterReading(existing);
+                        setWaterModalDefaultUnitId(unit.id);
+                        setWaterModalFocusEnd(existing.endReading === null);
+                        setWaterModalOpen(true);
+                      } else {
+                        setEditingWaterReading(null);
+                        setWaterModalDefaultUnitId(unit.id);
+                        setWaterModalFocusEnd(false);
+                        setWaterModalOpen(true);
+                      }
+                    }}
                     onAddUnit={() => {
                       setEditingUnit(null);
                       setUnitModalOpen(true);
@@ -1063,6 +1187,44 @@ export default function App() {
                   />
                 )}
 
+                {activeTab === 'water' && (
+                  <WaterMeterView
+                    dataset={dataset}
+                    month={selectedMonth}
+                    role={session.role}
+                    onAddReading={(defaultUnitId) => {
+                      setEditingWaterReading(null);
+                      setWaterModalDefaultUnitId(defaultUnitId ?? null);
+                      setWaterModalFocusEnd(false);
+                      setWaterModalOpen(true);
+                    }}
+                    onEditReading={(reading, focusEnd) => {
+                      setEditingWaterReading(reading);
+                      setWaterModalDefaultUnitId(reading.unitId);
+                      setWaterModalFocusEnd(Boolean(focusEnd));
+                      setWaterModalOpen(true);
+                    }}
+                    onDeleteReading={(reading) =>
+                      setPendingDelete({
+                        kind: 'water',
+                        id: reading.id,
+                        title: `Delete Water Reading for Flat ${reading.flatNumber}?`,
+                        description: `Remove the ${formatMonthLabel(reading.month)} water meter entry (${reading.meterName}) from Flat ${reading.flatNumber}.`,
+                      })
+                    }
+                    onCarryForward={handleCarryForwardWaterReadings}
+                    onSaveWaterSettings={async (nextSettings) => {
+                      await handleSaveSettings(nextSettings);
+                      showNotice('success', 'Water usage calculation settings saved.');
+                    }}
+                    onAddUnit={() => {
+                      setEditingUnit(null);
+                      setUnitModalOpen(true);
+                    }}
+                    busyAction={busyAction}
+                  />
+                )}
+
                 {activeTab === 'payments' && (
                   <PaymentHistoryView
                     dataset={dataset}
@@ -1115,8 +1277,10 @@ export default function App() {
       {/* Individual Unit Ledger Slide-Over Drawer */}
       {dataset && (
         <UnitLedgerDrawer
+          dataset={dataset}
           unit={selectedUnit}
           payments={dataset.payments}
+          waterReadings={dataset.waterReadings ?? []}
           defaultMonth={selectedMonth}
           role={session.role}
           onClose={() => setSelectedUnitId(null)}
@@ -1142,6 +1306,26 @@ export default function App() {
               description: `Remove the ${formatMonthLabel(p.month)} payment log entry from Flat ${p.flatNumber}'s ledger.`,
             });
           }}
+          onAddWaterReading={(unitId) => {
+            setEditingWaterReading(null);
+            setWaterModalDefaultUnitId(unitId);
+            setWaterModalFocusEnd(false);
+            setWaterModalOpen(true);
+          }}
+          onEditWaterReading={(reading, focusEnd) => {
+            setEditingWaterReading(reading);
+            setWaterModalDefaultUnitId(reading.unitId);
+            setWaterModalFocusEnd(Boolean(focusEnd));
+            setWaterModalOpen(true);
+          }}
+          onDeleteWaterReading={(reading) =>
+            setPendingDelete({
+              kind: 'water',
+              id: reading.id,
+              title: `Delete Water Reading for Flat ${reading.flatNumber}?`,
+              description: `Remove the ${formatMonthLabel(reading.month)} water meter entry (${reading.meterName}) from Flat ${reading.flatNumber}.`,
+            })
+          }
         />
       )}
 
@@ -1192,6 +1376,26 @@ export default function App() {
             setEditingCorpus(null);
           }}
           onSave={handleSaveCorpus}
+        />
+      )}
+
+      {/* Water Meter Start/End Reading Modal */}
+      {dataset && (
+        <WaterReadingModal
+          open={waterModalOpen}
+          defaultMonth={selectedMonth}
+          defaultUnitId={waterModalDefaultUnitId}
+          focusEndReading={waterModalFocusEnd}
+          editingReading={editingWaterReading}
+          units={dataset.units}
+          existingReadings={dataset.waterReadings ?? []}
+          onClose={() => {
+            setWaterModalOpen(false);
+            setEditingWaterReading(null);
+            setWaterModalDefaultUnitId(null);
+            setWaterModalFocusEnd(false);
+          }}
+          onSave={handleSaveWaterReading}
         />
       )}
 

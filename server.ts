@@ -7,6 +7,7 @@ import {
   OCCUPANCY_TYPES,
   PAYMENT_MODES,
   PAYMENT_STATUSES,
+  WATER_METER_UNITS,
   type CorpusTransactionRecord,
   type CorpusTransactionType,
   type ExpenseCategory,
@@ -17,6 +18,9 @@ import {
   type PaymentStatus,
   type SessionPayload,
   type UnitRecord,
+  type WaterBillingMode,
+  type WaterMeterUnit,
+  type WaterReadingRecord,
 } from './src/types/ledger.ts';
 import {
   EncryptedLedgerVault,
@@ -316,6 +320,30 @@ app.put('/api/settings', requireAuth, requireAdmin, (req: AuthenticatedRequest, 
   const defaultMonthlyFee = parseFiniteNumber(req.body?.defaultMonthlyFee, 0, 1_000_000);
   const openingCorpus = parseFiniteNumber(req.body?.openingCorpus, -100_000_000, 100_000_000);
 
+  let waterRatePerUnit =
+    typeof apartment.settings.waterRatePerUnit === 'number' &&
+    Number.isFinite(apartment.settings.waterRatePerUnit)
+      ? apartment.settings.waterRatePerUnit
+      : 0;
+  if (req.body?.waterRatePerUnit !== undefined) {
+    const rawRate = Number(req.body.waterRatePerUnit);
+    if (!Number.isFinite(rawRate) || rawRate < 0 || rawRate > 1_000_000) {
+      res.status(400).json({ error: 'Water rate per unit must be a valid non-negative number.' });
+      return;
+    }
+    waterRatePerUnit = Math.round(rawRate * 10000) / 10000;
+  }
+
+  let waterBillingMode: WaterBillingMode =
+    apartment.settings.waterBillingMode === 'tanker_split' ? 'tanker_split' : 'rate';
+  if (req.body?.waterBillingMode !== undefined) {
+    if (req.body.waterBillingMode !== 'rate' && req.body.waterBillingMode !== 'tanker_split') {
+      res.status(400).json({ error: 'Invalid water billing mode.' });
+      return;
+    }
+    waterBillingMode = req.body.waterBillingMode;
+  }
+
   if (!buildingName) {
     res.status(400).json({ error: 'Building name is required.' });
     return;
@@ -331,6 +359,8 @@ app.put('/api/settings', requireAuth, requireAdmin, (req: AuthenticatedRequest, 
     defaultMonthlyFee,
     openingCorpus,
     footerNote,
+    waterRatePerUnit,
+    waterBillingMode,
   };
   vault.persist(apartment.id);
   res.json({
@@ -464,6 +494,11 @@ app.put('/api/units/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest,
       payment.flatNumber = unit.flatNumber;
     }
   }
+  for (const reading of apartment.waterReadings ?? []) {
+    if (reading.unitId === unit.id) {
+      reading.flatNumber = unit.flatNumber;
+    }
+  }
 
   apartment.units.sort((a, b) =>
     a.flatNumber.localeCompare(b.flatNumber, undefined, { numeric: true })
@@ -486,6 +521,9 @@ app.delete('/api/units/:id', requireAuth, requireAdmin, (req: AuthenticatedReque
   const [removed] = apartment.units.splice(idx, 1);
   if (req.query.deletePayments === 'true') {
     apartment.payments = apartment.payments.filter((p) => p.unitId !== removed.id);
+    if (Array.isArray(apartment.waterReadings)) {
+      apartment.waterReadings = apartment.waterReadings.filter((w) => w.unitId !== removed.id);
+    }
   }
   vault.persist(apartment.id);
   res.json({
@@ -994,6 +1032,317 @@ app.delete('/api/corpus/:id', requireAuth, requireAdmin, (req: AuthenticatedRequ
   });
 });
 
+// ---------- Water Meter Readings CRUD (Admin Only) ----------
+
+function getMonthEndIso(month: string): string {
+  const [y, m] = month.split('-').map(Number);
+  if (!y || !m) return `${month}-28`;
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+}
+
+app.post('/api/water-readings', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+  const apartment = req.apartment!;
+  if (!Array.isArray(apartment.waterReadings)) {
+    apartment.waterReadings = [];
+  }
+
+  const unitId = sanitizeText(req.body?.unitId, 64);
+  const unit = apartment.units.find((u) => u.id === unitId);
+  if (!unit) {
+    res.status(404).json({ error: 'Selected flat does not exist.' });
+    return;
+  }
+
+  const month = sanitizeText(req.body?.month, 10);
+  if (!MONTH_REGEX.test(month)) {
+    res.status(400).json({ error: 'Month must use YYYY-MM format.' });
+    return;
+  }
+
+  const meterName = sanitizeText(req.body?.meterName, 60) || 'Main Meter';
+  const meterNumber = sanitizeText(req.body?.meterNumber, 40);
+  const unitLabel: WaterMeterUnit = WATER_METER_UNITS.includes(
+    req.body?.unitLabel as WaterMeterUnit
+  )
+    ? (req.body.unitLabel as WaterMeterUnit)
+    : 'Units';
+
+  const startReading = parseFiniteNumber(req.body?.startReading, 0, 100_000_000);
+  if (startReading === null) {
+    res
+      .status(400)
+      .json({ error: 'Start-of-month meter reading must be a valid non-negative number.' });
+    return;
+  }
+
+  const hasEndReading =
+    req.body?.endReading !== null &&
+    req.body?.endReading !== undefined &&
+    req.body?.endReading !== '';
+  let endReading: number | null = null;
+  if (hasEndReading) {
+    const parsedEnd = parseFiniteNumber(req.body?.endReading, 0, 100_000_000);
+    if (parsedEnd === null) {
+      res
+        .status(400)
+        .json({ error: 'End-of-month meter reading must be a valid non-negative number.' });
+      return;
+    }
+    if (parsedEnd < startReading) {
+      res
+        .status(400)
+        .json({ error: 'End-of-month reading cannot be less than the start-of-month reading.' });
+      return;
+    }
+    endReading = parsedEnd;
+  }
+
+  const duplicate = apartment.waterReadings.some(
+    (w) =>
+      w.unitId === unit.id &&
+      w.month === month &&
+      w.meterName.toLowerCase() === meterName.toLowerCase()
+  );
+  if (duplicate) {
+    res.status(409).json({
+      error: `A reading for Flat ${unit.flatNumber} (${meterName}) already exists for ${month}. Edit the existing entry or use a distinct meter name.`,
+    });
+    return;
+  }
+
+  const startDateRaw = sanitizeText(req.body?.startDate, 16);
+  const endDateRaw = sanitizeText(req.body?.endDate, 16);
+
+  const record: WaterReadingRecord = {
+    id: `wtr-${crypto.randomUUID().slice(0, 8)}`,
+    unitId: unit.id,
+    flatNumber: unit.flatNumber,
+    month,
+    meterName,
+    meterNumber,
+    unitLabel,
+    startReading,
+    startDate: DATE_REGEX.test(startDateRaw) ? startDateRaw : `${month}-01`,
+    endReading,
+    endDate:
+      endReading !== null
+        ? DATE_REGEX.test(endDateRaw)
+          ? endDateRaw
+          : getMonthEndIso(month)
+        : '',
+    notes: sanitizeText(req.body?.notes, 240),
+    updatedAt: new Date().toISOString(),
+  };
+
+  apartment.waterReadings.push(record);
+  vault.persist(apartment.id);
+  res.status(201).json({
+    reading: record,
+    security: vault.getSecurityMetadata(apartment),
+    encryptedRecord: vault.exportEncryptedRecord(apartment.id),
+  });
+});
+
+app.put('/api/water-readings/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+  const apartment = req.apartment!;
+  if (!Array.isArray(apartment.waterReadings)) {
+    apartment.waterReadings = [];
+  }
+  const record = apartment.waterReadings.find((w) => w.id === req.params.id);
+  if (!record) {
+    res.status(404).json({ error: 'Water meter reading not found.' });
+    return;
+  }
+
+  const requestedUnitId = sanitizeText(req.body?.unitId ?? record.unitId, 64);
+  const unit = apartment.units.find((u) => u.id === requestedUnitId);
+  if (!unit) {
+    res.status(404).json({ error: 'Selected flat does not exist.' });
+    return;
+  }
+
+  const month = sanitizeText(req.body?.month ?? record.month, 10);
+  if (!MONTH_REGEX.test(month)) {
+    res.status(400).json({ error: 'Month must use YYYY-MM format.' });
+    return;
+  }
+
+  const meterName = sanitizeText(req.body?.meterName, 60) || 'Main Meter';
+  const meterNumber = sanitizeText(req.body?.meterNumber, 40);
+  const unitLabel: WaterMeterUnit = WATER_METER_UNITS.includes(
+    req.body?.unitLabel as WaterMeterUnit
+  )
+    ? (req.body.unitLabel as WaterMeterUnit)
+    : record.unitLabel;
+
+  const startReading = parseFiniteNumber(req.body?.startReading, 0, 100_000_000);
+  if (startReading === null) {
+    res
+      .status(400)
+      .json({ error: 'Start-of-month meter reading must be a valid non-negative number.' });
+    return;
+  }
+
+  const hasEndReading =
+    req.body?.endReading !== null &&
+    req.body?.endReading !== undefined &&
+    req.body?.endReading !== '';
+  let endReading: number | null = null;
+  if (hasEndReading) {
+    const parsedEnd = parseFiniteNumber(req.body?.endReading, 0, 100_000_000);
+    if (parsedEnd === null) {
+      res
+        .status(400)
+        .json({ error: 'End-of-month meter reading must be a valid non-negative number.' });
+      return;
+    }
+    if (parsedEnd < startReading) {
+      res
+        .status(400)
+        .json({ error: 'End-of-month reading cannot be less than the start-of-month reading.' });
+      return;
+    }
+    endReading = parsedEnd;
+  }
+
+  const duplicate = apartment.waterReadings.some(
+    (w) =>
+      w.id !== record.id &&
+      w.unitId === unit.id &&
+      w.month === month &&
+      w.meterName.toLowerCase() === meterName.toLowerCase()
+  );
+  if (duplicate) {
+    res.status(409).json({
+      error: `Another reading for Flat ${unit.flatNumber} (${meterName}) already exists for ${month}.`,
+    });
+    return;
+  }
+
+  const startDateRaw = sanitizeText(req.body?.startDate, 16);
+  const endDateRaw = sanitizeText(req.body?.endDate, 16);
+
+  record.unitId = unit.id;
+  record.flatNumber = unit.flatNumber;
+  record.month = month;
+  record.meterName = meterName;
+  record.meterNumber = meterNumber;
+  record.unitLabel = unitLabel;
+  record.startReading = startReading;
+  record.startDate = DATE_REGEX.test(startDateRaw) ? startDateRaw : `${month}-01`;
+  record.endReading = endReading;
+  record.endDate =
+    endReading !== null
+      ? DATE_REGEX.test(endDateRaw)
+        ? endDateRaw
+        : getMonthEndIso(month)
+      : '';
+  record.notes = sanitizeText(req.body?.notes, 240);
+  record.updatedAt = new Date().toISOString();
+
+  vault.persist(apartment.id);
+  res.json({
+    reading: record,
+    security: vault.getSecurityMetadata(apartment),
+    encryptedRecord: vault.exportEncryptedRecord(apartment.id),
+  });
+});
+
+app.delete('/api/water-readings/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+  const apartment = req.apartment!;
+  if (!Array.isArray(apartment.waterReadings)) {
+    apartment.waterReadings = [];
+  }
+  const idx = apartment.waterReadings.findIndex((w) => w.id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Water meter reading not found.' });
+    return;
+  }
+  const [removed] = apartment.waterReadings.splice(idx, 1);
+  vault.persist(apartment.id);
+  res.json({
+    deletedId: removed.id,
+    security: vault.getSecurityMetadata(apartment),
+    encryptedRecord: vault.exportEncryptedRecord(apartment.id),
+  });
+});
+
+app.post(
+  '/api/water-readings/carry-forward',
+  requireAuth,
+  requireAdmin,
+  (req: AuthenticatedRequest, res) => {
+    const apartment = req.apartment!;
+    if (!Array.isArray(apartment.waterReadings)) {
+      apartment.waterReadings = [];
+    }
+
+    const sourceMonth = sanitizeText(req.body?.sourceMonth, 10);
+    const targetMonth = sanitizeText(req.body?.targetMonth, 10);
+    if (
+      !MONTH_REGEX.test(sourceMonth) ||
+      !MONTH_REGEX.test(targetMonth) ||
+      sourceMonth === targetMonth
+    ) {
+      res
+        .status(400)
+        .json({ error: 'Valid distinct sourceMonth and targetMonth (YYYY-MM) are required.' });
+      return;
+    }
+
+    const completedSource = apartment.waterReadings.filter(
+      (w) => w.month === sourceMonth && w.endReading !== null && Number.isFinite(w.endReading)
+    );
+    const existingKeys = new Set(
+      apartment.waterReadings
+        .filter((w) => w.month === targetMonth)
+        .map((w) => `${w.unitId}::${w.meterName.toLowerCase()}`)
+    );
+
+    const unitMap = new Map(apartment.units.map((u) => [u.id, u]));
+    const now = new Date().toISOString();
+    const created: WaterReadingRecord[] = [];
+
+    for (const prev of completedSource) {
+      const unit = unitMap.get(prev.unitId);
+      if (!unit) continue;
+      const key = `${prev.unitId}::${prev.meterName.toLowerCase()}`;
+      if (existingKeys.has(key)) continue;
+
+      const entry: WaterReadingRecord = {
+        id: `wtr-${crypto.randomUUID().slice(0, 8)}`,
+        unitId: unit.id,
+        flatNumber: unit.flatNumber,
+        month: targetMonth,
+        meterName: prev.meterName,
+        meterNumber: prev.meterNumber,
+        unitLabel: prev.unitLabel,
+        startReading: prev.endReading!,
+        startDate: `${targetMonth}-01`,
+        endReading: null,
+        endDate: '',
+        notes: `Carried forward from ${sourceMonth} closing reading`,
+        updatedAt: now,
+      };
+      apartment.waterReadings.push(entry);
+      existingKeys.add(key);
+      created.push(entry);
+    }
+
+    if (created.length > 0) {
+      vault.persist(apartment.id);
+    }
+
+    res.status(201).json({
+      createdCount: created.length,
+      readings: created,
+      security: vault.getSecurityMetadata(apartment),
+      encryptedRecord: created.length > 0 ? vault.exportEncryptedRecord(apartment.id) : null,
+    });
+  }
+);
+
 // ---------- Exportable Monthly Financial Statement CSV ----------
 
 app.get('/api/export/csv', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -1005,9 +1354,17 @@ app.get('/api/export/csv', requireAuth, (req: AuthenticatedRequest, res) => {
   }
 
   const corpusList = apartment.corpusTransactions ?? [];
+  const waterList = apartment.waterReadings ?? [];
   const monthPayments = apartment.payments.filter((p) => p.month === month);
   const monthExpenses = apartment.expenses.filter((e) => e.month === month);
   const monthCorpus = corpusList.filter((c) => c.month === month);
+  const monthWater = waterList
+    .filter((w) => w.month === month)
+    .sort(
+      (a, b) =>
+        a.flatNumber.localeCompare(b.flatNumber, undefined, { numeric: true }) ||
+        a.meterName.localeCompare(b.meterName, undefined, { numeric: true })
+    );
 
   const totalCollected = monthPayments.reduce((sum, p) => sum + p.paidAmount, 0);
   const totalBilled = monthPayments.reduce((sum, p) => sum + p.dueAmount, 0);
@@ -1139,6 +1496,108 @@ app.get('/api/export/csv', requireAuth, (req: AuthenticatedRequest, res) => {
   lines.push(['Corpus Fund Added (Rs.)', totalCorpusAdded].map(escapeCsvCell).join(','));
   lines.push(['Corpus Expenses (Rs.)', totalCorpusExpenses].map(escapeCsvCell).join(','));
   lines.push([`Corpus Till ${month} (Rs.)`, closingCorpus].map(escapeCsvCell).join(','));
+
+  if (monthWater.length > 0) {
+    const unitMap = new Map(apartment.units.map((u) => [u.id, u]));
+    const totalWaterUsage = monthWater.reduce((sum, w) => {
+      if (w.endReading === null || !Number.isFinite(w.endReading)) return sum;
+      return sum + Math.max(0, Math.round((w.endReading - w.startReading) * 100) / 100);
+    }, 0);
+    const waterTankerExpense = monthExpenses
+      .filter((e) => e.category === 'Water Tanker')
+      .reduce((sum, e) => sum + e.amount, 0);
+    const billingMode =
+      apartment.settings.waterBillingMode === 'tanker_split' ? 'tanker_split' : 'rate';
+    const configuredRate =
+      typeof apartment.settings.waterRatePerUnit === 'number' &&
+      Number.isFinite(apartment.settings.waterRatePerUnit)
+        ? apartment.settings.waterRatePerUnit
+        : 0;
+    const effectiveRate =
+      billingMode === 'tanker_split'
+        ? totalWaterUsage > 0
+          ? waterTankerExpense / totalWaterUsage
+          : 0
+        : configuredRate;
+
+    let totalWaterCharge = 0;
+    lines.push('');
+    lines.push('5. WATER METER USAGE & CALCULATION BY FLAT');
+    lines.push(
+      [
+        'Flat',
+        'Resident',
+        'Meter Name',
+        'Meter No',
+        'Start Date',
+        'Start Reading',
+        'End Date',
+        'End Reading',
+        'Usage Count',
+        'Unit',
+        'Usage Share (%)',
+        'Rate (Rs./Unit)',
+        'Water Charge (Rs.)',
+        'Status',
+      ].join(',')
+    );
+    for (const w of monthWater) {
+      const unit = unitMap.get(w.unitId);
+      const resident = unit
+        ? unit.occupancyType === 'tenant' && unit.tenantName
+          ? `${unit.tenantName} (Tenant)`
+          : unit.ownerName
+        : '-';
+      const usage =
+        w.endReading !== null && Number.isFinite(w.endReading)
+          ? Math.max(0, Math.round((w.endReading - w.startReading) * 100) / 100)
+          : null;
+      const sharePct =
+        usage !== null && totalWaterUsage > 0
+          ? Math.round((usage / totalWaterUsage) * 10000) / 100
+          : null;
+      const charge =
+        usage !== null ? Math.round(usage * effectiveRate * 100) / 100 : null;
+      if (charge !== null) totalWaterCharge += charge;
+      lines.push(
+        [
+          escapeCsvCell(`Flat ${w.flatNumber}`),
+          escapeCsvCell(resident),
+          escapeCsvCell(w.meterName),
+          escapeCsvCell(w.meterNumber || '-'),
+          escapeCsvCell(w.startDate || '-'),
+          escapeCsvCell(w.startReading),
+          escapeCsvCell(w.endDate || '-'),
+          escapeCsvCell(w.endReading !== null ? w.endReading : 'Pending'),
+          escapeCsvCell(usage !== null ? usage : 'Awaiting End'),
+          escapeCsvCell(w.unitLabel),
+          escapeCsvCell(sharePct !== null ? `${sharePct.toFixed(1)}%` : '-'),
+          escapeCsvCell(Math.round(effectiveRate * 10000) / 10000),
+          escapeCsvCell(charge !== null ? charge : '-'),
+          escapeCsvCell(usage !== null ? 'Completed' : 'Awaiting End Reading'),
+        ].join(',')
+      );
+    }
+    lines.push(
+      [
+        'TOTAL WATER USAGE & CHARGES',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        Math.round(totalWaterUsage * 100) / 100,
+        '',
+        totalWaterUsage > 0 ? '100%' : '-',
+        Math.round(effectiveRate * 10000) / 10000,
+        Math.round(totalWaterCharge * 100) / 100,
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+  }
 
   const safeCode = apartment.code.replace(/[^A-Za-z0-9_-]/g, '');
   const filename = `building-maintenance-${safeCode}-${month}.csv`;

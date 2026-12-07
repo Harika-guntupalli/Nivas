@@ -1,18 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { BookOpen, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { BookOpen, Droplets, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import type {
   LedgerDataset,
   OccupancyType,
   UnitRecord,
   UserRole,
 } from '../types/ledger';
-import { formatRs } from '../lib/format';
+import { computeWaterUsage, formatMeterReading, formatRs } from '../lib/format';
 
 interface UnitsViewProps {
   dataset: LedgerDataset;
   selectedMonth: string;
   role: UserRole;
   onOpenLedger: (unit: UnitRecord) => void;
+  onOpenWaterForUnit: (unit: UnitRecord) => void;
   onAddUnit: () => void;
   onEditUnit: (unit: UnitRecord) => void;
   onDeleteUnit: (unit: UnitRecord) => void | Promise<void>;
@@ -23,6 +24,7 @@ export function UnitsView({
   selectedMonth,
   role,
   onOpenLedger,
+  onOpenWaterForUnit,
   onAddUnit,
   onEditUnit,
   onDeleteUnit,
@@ -32,6 +34,7 @@ export function UnitsView({
   const [occupancyFilter, setOccupancyFilter] = useState<'all' | OccupancyType>('all');
 
   const unitSummaries = useMemo(() => {
+    const allWater = dataset.waterReadings ?? [];
     return dataset.units.map((unit) => {
       const unitPayments = dataset.payments.filter((p) => p.unitId === unit.id);
       const totalDue = unitPayments.reduce((s, p) => s + p.dueAmount, 0) + unit.openingBalance;
@@ -51,9 +54,29 @@ export function UnitsView({
             ? 'Partial'
             : 'Pending';
 
-      return { unit, totalPaid, outstanding, monthStatus, monthPaid };
+      const monthWater = allWater.filter(
+        (w) => w.unitId === unit.id && w.month === selectedMonth
+      );
+      const completedWaterUsage = monthWater.reduce((sum, r) => {
+        const u = computeWaterUsage(r);
+        return sum + (u ?? 0);
+      }, 0);
+      const waterUnitLabel = monthWater[0]?.unitLabel ?? 'Units';
+      const hasCompletedWater = monthWater.some((r) => r.endReading !== null);
+
+      return {
+        unit,
+        totalPaid,
+        outstanding,
+        monthStatus,
+        monthPaid,
+        waterCount: monthWater.length,
+        hasCompletedWater,
+        completedWaterUsage: Math.round(completedWaterUsage * 100) / 100,
+        waterUnitLabel,
+      };
     });
-  }, [dataset.units, dataset.payments, selectedMonth]);
+  }, [dataset.units, dataset.payments, dataset.waterReadings, selectedMonth]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -204,7 +227,16 @@ export function UnitsView({
                     </td>
                   </tr>
                 ) : (
-                  filtered.map(({ unit, outstanding, monthStatus }) => (
+                  filtered.map(
+                    ({
+                      unit,
+                      outstanding,
+                      monthStatus,
+                      waterCount,
+                      hasCompletedWater,
+                      completedWaterUsage,
+                      waterUnitLabel,
+                    }) => (
                     <tr key={unit.id} className="hover:bg-slate-50/80 transition-colors">
                       <td className="py-3 px-4 whitespace-nowrap">
                         <div className="font-mono font-semibold text-slate-900">
@@ -262,6 +294,21 @@ export function UnitsView({
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onOpenWaterForUnit(unit)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded border border-[#1B365D]/30 text-[#1B365D] bg-blue-50/40 hover:bg-blue-50 transition-colors cursor-pointer"
+                            title="View or edit water meter reading for this flat"
+                          >
+                            <Droplets className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {hasCompletedWater
+                                ? `${formatMeterReading(completedWaterUsage)} ${waterUnitLabel}`
+                                : waterCount > 0
+                                  ? 'Water (Open)'
+                                  : 'Water'}
+                            </span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => onOpenLedger(unit)}

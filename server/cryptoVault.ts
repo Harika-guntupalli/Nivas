@@ -224,6 +224,7 @@ function decryptLedgerPayload(envelope: EncryptedLedgerEnvelope, dek: Buffer): V
       corpusTransactions: Array.isArray(parsed.corpusTransactions)
         ? parsed.corpusTransactions
         : [],
+      waterReadings: Array.isArray(parsed.waterReadings) ? parsed.waterReadings : [],
     };
   } catch {
     return null;
@@ -414,6 +415,7 @@ export class EncryptedLedgerVault {
                     payments: entry.payments ?? [],
                     expenses: entry.expenses ?? [],
                     corpusTransactions: entry.corpusTransactions ?? [],
+                    waterReadings: entry.waterReadings ?? [],
                   },
                   dek
                 ),
@@ -476,6 +478,7 @@ export class EncryptedLedgerVault {
         payments: unlocked.entry.payments,
         expenses: unlocked.entry.expenses,
         corpusTransactions: unlocked.entry.corpusTransactions ?? [],
+        waterReadings: unlocked.entry.waterReadings ?? [],
       };
       stored.buildingName = unlocked.entry.settings.buildingName;
       stored.auth = unlocked.entry.auth;
@@ -652,6 +655,7 @@ export class EncryptedLedgerVault {
       payments: [],
       expenses: params.includeNovExpenses ? seed.expenses : [],
       corpusTransactions: [],
+      waterReadings: [],
     };
 
     const auth: AuthCredentials = {
@@ -927,6 +931,7 @@ export class EncryptedLedgerVault {
       payments: apartment.payments,
       expenses: apartment.expenses,
       corpusTransactions: apartment.corpusTransactions ?? [],
+      waterReadings: apartment.waterReadings ?? [],
       security: this.getSecurityMetadata(apartment),
     };
   }

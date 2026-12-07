@@ -8,6 +8,10 @@ export type PaymentMode = 'UPI' | 'Bank Transfer' | 'Cash' | 'Cheque';
 
 export type CorpusTransactionType = 'addition' | 'expense';
 
+export const WATER_METER_UNITS = ['Units', 'KL', 'Liters'] as const;
+export type WaterMeterUnit = (typeof WATER_METER_UNITS)[number];
+export type WaterBillingMode = 'rate' | 'tanker_split';
+
 export type ExpenseCategory =
   | 'Watchman & Staff'
   | 'Electricity / Power'
@@ -110,12 +114,30 @@ export interface CorpusTransactionRecord {
   updatedAt: string;
 }
 
+export interface WaterReadingRecord {
+  id: string;
+  unitId: string;
+  flatNumber: string;
+  month: string; // YYYY-MM
+  meterName: string;
+  meterNumber: string;
+  unitLabel: WaterMeterUnit;
+  startReading: number;
+  startDate: string; // YYYY-MM-DD
+  endReading: number | null;
+  endDate: string; // YYYY-MM-DD or ''
+  notes: string;
+  updatedAt: string;
+}
+
 export interface BuildingSettings {
   buildingName: string;
   address: string;
   defaultMonthlyFee: number;
   openingCorpus: number;
   footerNote: string;
+  waterRatePerUnit?: number;
+  waterBillingMode?: WaterBillingMode;
 }
 
 export interface SecurityMetadata {
@@ -145,6 +167,7 @@ export interface LedgerDataset {
   payments: PaymentRecord[];
   expenses: ExpenseRecord[];
   corpusTransactions: CorpusTransactionRecord[];
+  waterReadings: WaterReadingRecord[];
   security: SecurityMetadata;
 }
 
