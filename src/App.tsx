@@ -21,9 +21,11 @@ import {
   Receipt,
   Shield,
   Users,
+  Waves,
   X,
 } from 'lucide-react';
 import { api, ApiError } from './lib/api';
+import { exportMonthlyStatementPdf } from './lib/pdfExport';
 import { auth, signInWithGoogle, signOutGoogle } from './lib/firebase';
 import {
   createCloudApartment,
@@ -68,6 +70,7 @@ import { CorpusModal } from './components/CorpusModal';
 import { WaterReadingModal } from './components/WaterReadingModal';
 import { UnitModal } from './components/UnitModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { AmbientBackdrop } from './components/AmbientBackdrop';
 
 type NavTab = 'sheet' | 'units' | 'expenses' | 'water' | 'payments' | 'reports' | 'security';
 
@@ -100,6 +103,26 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('sheet');
   const [selectedMonth, setSelectedMonth] = useState<string>('2026-11');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [ambientMotion, setAmbientMotion] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('nivasledger_ambient_motion');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+
+  const toggleAmbientMotion = useCallback(() => {
+    setAmbientMotion((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('nivasledger_ambient_motion', String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
   const [unitModalOpen, setUnitModalOpen] = useState(false);
@@ -672,6 +695,16 @@ export default function App() {
     }
   }
 
+  function handleDownloadMonthlyPdf(monthToExport: string) {
+    if (!dataset) return;
+    try {
+      exportMonthlyStatementPdf(dataset, monthToExport);
+      showNotice('success', `Downloaded PDF maintenance sheet for ${formatMonthLabel(monthToExport)}.`);
+    } catch (err) {
+      showNotice('error', err instanceof Error ? err.message : 'PDF export failed.');
+    }
+  }
+
   // ---------- Render Boot / Auth States ----------
 
   if (bootError) {
@@ -740,12 +773,23 @@ export default function App() {
   ];
 
   const activeNavLabel = navItems.find((item) => item.id === activeTab)?.label || 'Monthly Sheet';
+  const canvasTintClass =
+    activeTab === 'water'
+      ? 'bg-gradient-to-br from-sky-50 via-[#F4FAFF] to-cyan-50/70'
+      : activeTab === 'expenses'
+        ? 'bg-gradient-to-br from-slate-50 via-[#F8FAFC] to-amber-50/40'
+        : activeTab === 'payments'
+          ? 'bg-gradient-to-br from-slate-50 via-[#F8FAFC] to-emerald-50/40'
+          : 'bg-gradient-to-br from-slate-50 via-[#F8FAFC] to-blue-50/40';
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex">
+    <div className={`min-h-screen relative flex transition-colors duration-500 ${canvasTintClass}`}>
+      {/* Contextual Animated Background (e.g., falling water drops in Water Meters) */}
+      <AmbientBackdrop scene={activeTab} enabled={ambientMotion} />
+
       {/* Desktop Sidebar */}
-      <aside className="no-print hidden lg:flex lg:flex-col w-64 bg-white border-r border-slate-200 shrink-0">
-        <div className="px-6 py-5 border-b border-slate-200">
+      <aside className="no-print relative z-20 hidden lg:flex lg:flex-col w-64 bg-white/82 backdrop-blur-md border-r border-slate-200/85 shrink-0">
+        <div className="px-6 py-5 border-b border-slate-200/80">
           <div className="text-base font-bold tracking-tight text-[#1B365D] whitespace-nowrap">
             NivasLedger
           </div>
@@ -768,10 +812,12 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg transition-all duration-200 cursor-pointer whitespace-nowrap ${
                     active
-                      ? 'bg-[#1B365D] text-white'
-                      : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                      ? item.id === 'water'
+                        ? 'bg-sky-700 text-white shadow-xs'
+                        : 'bg-[#1B365D] text-white shadow-xs'
+                      : 'text-slate-700 hover:bg-slate-900/5 hover:text-slate-900'
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
@@ -781,7 +827,7 @@ export default function App() {
             })}
         </nav>
 
-        <div className="px-4 py-4 border-t border-slate-200 space-y-3">
+        <div className="px-4 py-4 border-t border-slate-200/80 space-y-2.5">
           <div className="px-2">
             <div className="text-xs font-semibold text-slate-800">
               {isAdmin ? 'Apartment Admin' : 'Apartment Member'}
@@ -792,8 +838,21 @@ export default function App() {
           </div>
           <button
             type="button"
+            onClick={toggleAmbientMotion}
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-900/5 rounded-md transition-colors cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Waves className="w-3.5 h-3.5 shrink-0 text-sky-700" />
+              <span>Background Motion</span>
+            </span>
+            <span className="font-mono text-[11px] text-slate-500">
+              {ambientMotion ? 'On' : 'Off'}
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={handleSignOut}
-            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
+            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-900/5 rounded-md transition-colors cursor-pointer"
           >
             <LogOut className="w-4 h-4 shrink-0" />
             <span>Switch Apartment / Sign Out</span>
@@ -804,11 +863,11 @@ export default function App() {
       {/* Mobile Drawer Sidebar */}
       {mobileMenuOpen && (
         <div
-          className="no-print fixed inset-0 z-50 bg-slate-900/50 lg:hidden flex"
+          className="no-print fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs lg:hidden flex"
           onClick={() => setMobileMenuOpen(false)}
         >
           <aside
-            className="w-64 bg-white h-full flex flex-col border-r border-slate-200"
+            className="w-64 bg-white/95 backdrop-blur-md h-full flex flex-col border-r border-slate-200"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
@@ -861,9 +920,9 @@ export default function App() {
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 flex flex-col relative z-10">
         {/* Top Bar Contract: Breadcrumb on Left, Month Selector + Primary Action on Right */}
-        <header className="no-print bg-white border-b border-slate-200 px-4 sm:px-8 py-3.5 flex items-center justify-between gap-4 sticky top-0 z-30">
+        <header className="no-print bg-white/82 backdrop-blur-md border-b border-slate-200/85 px-4 sm:px-8 py-3.5 flex items-center justify-between gap-4 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -1108,6 +1167,7 @@ export default function App() {
                     onGenerateMonthDues={() => handleGenerateMonthDues(selectedMonth)}
                     onCopyRecurringExpenses={handleCopyRecurringExpenses}
                     onDownloadCsv={() => handleDownloadCsv(selectedMonth)}
+                    onDownloadPdf={() => handleDownloadMonthlyPdf(selectedMonth)}
                     busyAction={busyAction}
                   />
                 )}
@@ -1266,6 +1326,7 @@ export default function App() {
                     selectedMonth={selectedMonth}
                     onSelectMonth={setSelectedMonth}
                     onDownloadMonthlyCsv={handleDownloadCsv}
+                    onDownloadMonthlyPdf={handleDownloadMonthlyPdf}
                     onPrintMonthlySheet={() => {
                       setActiveTab('sheet');
                       window.setTimeout(() => window.print(), 150);

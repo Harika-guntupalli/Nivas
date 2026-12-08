@@ -5,6 +5,7 @@ import {
   Check,
   Download,
   Droplets,
+  FileDown,
   Pencil,
   Plus,
   Search,
@@ -30,6 +31,7 @@ import {
   getPreviousMonth,
 } from '../lib/format';
 import { exportWaterUsageCsv } from '../lib/exportUtils';
+import { exportWaterUsagePdf } from '../lib/pdfExport';
 
 interface WaterMeterViewProps {
   dataset: LedgerDataset;
@@ -199,7 +201,7 @@ export function WaterMeterView({
   return (
     <div className="space-y-6">
       {/* Institutional 4-Column KPI Strip */}
-      <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+      <section className="bg-white/86 backdrop-blur-md border border-sky-200/80 rounded-lg shadow-[0_1px_3px_rgba(2,132,199,0.06)] overflow-hidden">
         <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
           <div className="p-5">
             <div className="text-xs font-medium text-slate-500">Total Monthly Usage</div>
@@ -251,7 +253,7 @@ export function WaterMeterView({
       </section>
 
       {/* Water Usage Cost Calculation Bar */}
-      <section className="bg-white border border-slate-200 rounded-lg p-5">
+      <section className="bg-white/86 backdrop-blur-md border border-sky-200/80 rounded-lg shadow-[0_1px_3px_rgba(2,132,199,0.06)] p-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-sm font-bold text-[#1B365D] flex items-center gap-2">
@@ -363,7 +365,7 @@ export function WaterMeterView({
       </section>
 
       {/* Main Meter Readings Ledger Card */}
-      <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+      <section className="bg-white/88 backdrop-blur-md border border-sky-200/80 rounded-lg shadow-[0_1px_3px_rgba(2,132,199,0.06)] overflow-hidden">
         {/* Header & Action Bar */}
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -406,17 +408,27 @@ export function WaterMeterView({
                 )
               }
               disabled={summary.monthReadings.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-300 text-slate-700 bg-white hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-300 text-slate-700 bg-white/90 hover:bg-white disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5 shrink-0" />
               <span>Export CSV</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => exportWaterUsagePdf(dataset, month, previewRatePerUnit)}
+              disabled={summary.monthReadings.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-sky-700 text-sky-800 bg-sky-50/80 hover:bg-sky-100/80 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <FileDown className="w-3.5 h-3.5 shrink-0" />
+              <span>Download PDF</span>
             </button>
 
             {isAdmin && dataset.units.length > 0 && (
               <button
                 type="button"
                 onClick={() => onAddReading(null)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md bg-[#1B365D] text-white hover:bg-[#142A4A] cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md bg-sky-700 text-white hover:bg-sky-800 cursor-pointer whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5 shrink-0" />
                 <span>Add Meter Reading</span>
@@ -777,7 +789,7 @@ export function WaterMeterView({
 
       {/* Per-Flat Consolidated Water Calculation Summary */}
       {completedFlatSummaryRows.length > 0 && (
-        <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <section className="bg-white/88 backdrop-blur-md border border-sky-200/80 rounded-lg shadow-[0_1px_3px_rgba(2,132,199,0.06)] overflow-hidden">
           <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-bold text-slate-900">

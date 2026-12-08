@@ -105,7 +105,7 @@ export function UnitsView({
   return (
     <div className="space-y-6">
       {/* Summary Strip */}
-      <div className="bg-white border border-slate-200 rounded-lg grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-slate-200">
+      <div className="bg-white/90 backdrop-blur-sm border border-slate-200/90 rounded-lg shadow-[0_1px_2px_rgba(15,23,42,0.04)] grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-slate-200">
         <div className="p-4">
           <div className="text-xs text-slate-500">Total Flats</div>
           <div className="mt-1 text-xl font-mono font-semibold text-slate-900 tabular-nums">
@@ -184,7 +184,7 @@ export function UnitsView({
       </div>
 
       {/* Units Directory Table */}
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+      <div className="bg-white/90 backdrop-blur-sm border border-slate-200/90 rounded-lg shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
         {dataset.units.length === 0 ? (
           <div className="py-14 px-6 text-center">
             <h3 className="text-base font-semibold text-slate-900">

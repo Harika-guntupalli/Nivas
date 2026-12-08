@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Download, Pencil, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
+import { Download, FileDown, Pencil, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import {
   PAYMENT_MODES,
   type LedgerDataset,
@@ -16,6 +16,7 @@ import {
   getAvailableMonths,
 } from '../lib/format';
 import { exportPaymentHistoryCsv } from '../lib/exportUtils';
+import { exportPaymentHistoryPdf } from '../lib/pdfExport';
 
 interface PaymentHistoryViewProps {
   dataset: LedgerDataset;
@@ -192,7 +193,7 @@ export function PaymentHistoryView({
   return (
     <div className="space-y-6">
       {/* Totals Strip */}
-      <div className="bg-white border border-slate-200 rounded-lg grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
+      <div className="bg-white/90 backdrop-blur-sm border border-slate-200/90 rounded-lg shadow-[0_1px_2px_rgba(15,23,42,0.04)] grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
         <div className="p-4">
           <div className="text-xs text-slate-500">Filtered Billed Total</div>
           <div className="mt-1 text-xl font-mono font-semibold text-slate-900 tabular-nums">
@@ -276,10 +277,27 @@ export function PaymentHistoryView({
             onClick={() =>
               exportPaymentHistoryCsv(filtered, dataset.units, 'payment-history-log.csv')
             }
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-slate-300 text-slate-700 bg-white hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-slate-300 text-slate-700 bg-white/90 hover:bg-white cursor-pointer whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5 shrink-0" />
             <span>Export CSV</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              exportPaymentHistoryPdf(
+                filtered,
+                dataset.units,
+                dataset.settings.buildingName,
+                monthFilter === 'all' ? 'all-months' : monthFilter
+              )
+            }
+            disabled={filtered.length === 0}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-[#1B365D] text-[#1B365D] bg-white/90 hover:bg-slate-50 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+          >
+            <FileDown className="w-3.5 h-3.5 shrink-0" />
+            <span>Download PDF</span>
           </button>
 
           {isAdmin && (

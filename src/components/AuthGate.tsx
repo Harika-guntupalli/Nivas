@@ -18,6 +18,7 @@ import type {
   EncryptedApartmentEnvelope,
   SessionPayload,
 } from '../types/ledger';
+import { AmbientBackdrop } from './AmbientBackdrop';
 
 export interface ShareableMemberInvite {
   buildingName: string;
@@ -313,9 +314,10 @@ export function AuthGate({
   const selectedMemberApt = status.apartments.find((a) => a.id === memberAptId);
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
+    <div className="min-h-screen relative bg-gradient-to-br from-slate-50 via-[#F8FAFC] to-blue-50/45 flex flex-col">
+      <AmbientBackdrop scene="auth" enabled />
       {/* Top Bar Contract: 1-line brand wordmark — 3 clean jump links — 1 primary CTA */}
-      <header className="bg-white border-b border-slate-200 px-6 lg:px-10 py-4">
+      <header className="relative z-20 bg-white/85 backdrop-blur-md border-b border-slate-200/85 px-6 lg:px-10 py-4">
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-8">
           <a
             href="#top"
@@ -361,7 +363,7 @@ export function AuthGate({
       </header>
 
       {/* Institutional Header Band */}
-      <section id="top" className="bg-[#1B365D] text-white px-6 lg:px-10 py-10">
+      <section id="top" className="relative z-10 bg-[#1B365D]/95 backdrop-blur-sm text-white px-6 lg:px-10 py-10">
         <div className="max-w-7xl mx-auto flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
           <div className="max-w-2xl">
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
@@ -381,12 +383,12 @@ export function AuthGate({
       </section>
 
       {/* Main Content */}
-      <main className="flex-1 px-6 lg:px-10 py-8 lg:py-10 space-y-6">
+      <main className="relative z-10 flex-1 px-6 lg:px-10 py-8 lg:py-10 space-y-6">
         {/* Cloud Account Sync Bar */}
         {firebaseReady && (
           <section
             aria-label="Cloud Storage Account"
-            className="max-w-7xl mx-auto bg-white border border-slate-200 rounded-lg px-5 py-4 flex flex-wrap items-center justify-between gap-4"
+            className="max-w-7xl mx-auto bg-white/90 backdrop-blur-sm border border-slate-200/90 rounded-lg px-5 py-4 flex flex-wrap items-center justify-between gap-4"
           >
             <div className="flex items-start gap-3 min-w-0">
               <Cloud className="w-4 h-4 text-[#1B365D] shrink-0 mt-0.5" />

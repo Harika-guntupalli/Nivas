@@ -4,6 +4,7 @@ import {
   Clock,
   Download,
   Droplets,
+  FileDown,
   FileImage,
   Pencil,
   Plus,
@@ -59,6 +60,7 @@ interface MonthlySheetViewProps {
   onGenerateMonthDues: () => Promise<void>;
   onCopyRecurringExpenses: (sourceMonth: string) => Promise<void>;
   onDownloadCsv: () => Promise<void>;
+  onDownloadPdf: () => void;
   busyAction: string | null;
 }
 
@@ -84,6 +86,7 @@ export function MonthlySheetView({
   onGenerateMonthDues,
   onCopyRecurringExpenses,
   onDownloadCsv,
+  onDownloadPdf,
   busyAction,
 }: MonthlySheetViewProps) {
   const [showSourceSheet, setShowSourceSheet] = useState(false);
@@ -120,7 +123,7 @@ export function MonthlySheetView({
   return (
     <div className="space-y-6">
       {/* KPI Strip — single flat bordered container with hairline dividers */}
-      <div className="no-print bg-white border border-slate-200 rounded-lg grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
+      <div className="no-print bg-white/90 backdrop-blur-sm border border-slate-200/90 rounded-lg shadow-[0_1px_2px_rgba(15,23,42,0.04)] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
         <div className="p-5">
           <div className="text-xs font-medium text-slate-500">Total Collected</div>
           <div className="mt-1.5 text-2xl font-mono font-semibold text-slate-900 tabular-nums">
@@ -251,7 +254,7 @@ export function MonthlySheetView({
             type="button"
             onClick={onDownloadCsv}
             disabled={busyAction !== null}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-md border border-slate-300 text-slate-700 bg-white hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-md border border-slate-300 text-slate-700 bg-white/90 hover:bg-white transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
           >
             <Download className="w-3.5 h-3.5 shrink-0" />
             <span>Export CSV</span>
@@ -259,17 +262,27 @@ export function MonthlySheetView({
 
           <button
             type="button"
+            onClick={onDownloadPdf}
+            disabled={busyAction !== null}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-md bg-[#1B365D] text-white hover:bg-[#142A4A] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+          >
+            <FileDown className="w-3.5 h-3.5 shrink-0" />
+            <span>Download PDF</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-md bg-[#1B365D] text-white hover:bg-[#142A4A] transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-md border border-slate-300 text-slate-700 bg-white/90 hover:bg-white transition-colors cursor-pointer whitespace-nowrap"
           >
             <Printer className="w-3.5 h-3.5 shrink-0" />
-            <span>Print Statement</span>
+            <span>Print</span>
           </button>
         </div>
       </div>
 
       {/* Institutional Building Maintenance Sheet */}
-      <article className="print-sheet bg-white border border-slate-200 rounded-lg p-6 lg:p-8">
+      <article className="print-sheet bg-white/92 backdrop-blur-sm border border-slate-200/90 rounded-lg shadow-[0_1px_3px_rgba(15,23,42,0.05)] p-6 lg:p-8">
         {/* Deep Navy Sheet Banner matching reference layout */}
         <div className="bg-[#1B365D] text-white text-center px-6 py-5 rounded-sm">
           <h2 className="text-xl lg:text-2xl font-bold tracking-wide text-white">

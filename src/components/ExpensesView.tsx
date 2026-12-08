@@ -77,7 +77,7 @@ export function ExpensesView({
   return (
     <div className="space-y-6">
       {/* Category Share Breakdown Table */}
-      <div className="bg-white border border-slate-200 rounded-lg p-5">
+      <div className="bg-white/90 backdrop-blur-sm border border-slate-200/90 rounded-lg shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-5">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
             <h2 className="text-base font-bold text-slate-900">
@@ -179,7 +179,7 @@ export function ExpensesView({
       </div>
 
       {/* Expenses Table */}
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+      <div className="bg-white/90 backdrop-blur-sm border border-slate-200/90 rounded-lg shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
@@ -273,7 +273,7 @@ export function ExpensesView({
       </div>
 
       {/* Corpus Fund & Corpus Expenses Section directly below Expenses */}
-      <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+      <section className="bg-white/90 backdrop-blur-sm border border-slate-200/90 rounded-lg shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-base font-bold text-slate-900">

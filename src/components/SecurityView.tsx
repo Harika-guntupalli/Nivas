@@ -125,7 +125,7 @@ export function SecurityView({
   return (
     <div className="space-y-8 max-w-4xl">
       {/* Shared Member Password & Admin Credentials */}
-      <section className="bg-white border border-slate-200 rounded-lg p-6">
+      <section className="bg-white/90 backdrop-blur-sm border border-slate-200/90 rounded-lg shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-6">
         <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-200">
           <div>
             <div className="flex items-center gap-2 text-base font-bold text-slate-900">
@@ -282,7 +282,7 @@ export function SecurityView({
       </section>
 
       {/* Building & Corpus Settings */}
-      <section className="bg-white border border-slate-200 rounded-lg p-6">
+      <section className="bg-white/90 backdrop-blur-sm border border-slate-200/90 rounded-lg shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-6">
         <div className="pb-4 border-b border-slate-200">
           <h3 className="text-base font-bold text-slate-900">
             Building Profile &amp; Opening Corpus
@@ -395,7 +395,7 @@ export function SecurityView({
       </section>
 
       {/* Backend Encryption Summary */}
-      <section className="bg-white border border-slate-200 rounded-lg p-6">
+      <section className="bg-white/90 backdrop-blur-sm border border-slate-200/90 rounded-lg shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-6">
         <div className="flex items-center gap-2 text-base font-bold text-slate-900 pb-4 border-b border-slate-200">
           <ShieldCheck className="w-4 h-4 text-[#1B365D] shrink-0" />
           <span>Backend Encryption &amp; Data Privacy</span>
