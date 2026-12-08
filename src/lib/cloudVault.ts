@@ -204,6 +204,9 @@ export async function syncCloudApartmentLedger(
   record: EncryptedApartmentEnvelope,
   buildingNameChanged = false
 ): Promise<void> {
+  if (!ID_PATTERN.test(record.id)) {
+    throw new Error('Invalid apartment identifier format.');
+  }
   const safeCode = record.code.trim().toUpperCase().slice(0, 24);
   const safeName = record.buildingName.trim().slice(0, 120) || safeCode;
   const vaultPath = `apartmentVaults/${record.id}`;
@@ -241,6 +244,9 @@ export async function syncCloudApartmentLedger(
 export async function syncCloudApartmentPasswords(
   record: EncryptedApartmentEnvelope
 ): Promise<void> {
+  if (!ID_PATTERN.test(record.id)) {
+    throw new Error('Invalid apartment identifier format.');
+  }
   const nowIso = new Date().toISOString();
   const vaultPath = `apartmentVaults/${record.id}`;
   if (!record.wrappedDekAdmin || !record.wrappedDekMember) return;
@@ -313,4 +319,26 @@ export async function migrateLocalRecordsToCloud(
   }
 
   return migratedCount;
+}
+
+export async function exportAllFirebaseApartments(
+  user: User
+): Promise<EncryptedApartmentEnvelope[]> {
+  const summaries = await listCloudApartments(user);
+  const records: EncryptedApartmentEnvelope[] = [];
+
+  for (const item of summaries) {
+    const key = item.id || item.code;
+    if (!key) continue;
+    try {
+      const envelope = await fetchCloudApartmentRecord(key);
+      if (envelope) {
+        records.push(envelope);
+      }
+    } catch {
+      // Skip any unreadable record and continue exporting remaining apartments
+    }
+  }
+
+  return records;
 }

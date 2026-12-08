@@ -171,10 +171,31 @@ export interface LedgerDataset {
   security: SecurityMetadata;
 }
 
+export interface SupabaseStatusInfo {
+  configured: boolean;
+  projectId: string;
+}
+
+export interface SupabaseMigrationResponse {
+  ok: boolean;
+  projectId: string;
+  migratedCount: number;
+  updatedCount: number;
+  skippedCount: number;
+  apartments: Array<{
+    code: string;
+    buildingName: string;
+    action: 'migrated' | 'updated' | 'skipped';
+  }>;
+  error?: string;
+  schemaMissing?: boolean;
+}
+
 export interface AuthStatusResponse {
   initialized: boolean;
   apartments: ApartmentSummary[];
   envAdminConfigured: boolean;
+  supabase?: SupabaseStatusInfo;
 }
 
 export interface SessionPayload {

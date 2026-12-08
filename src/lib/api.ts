@@ -8,6 +8,7 @@ import type {
   PaymentRecord,
   SecurityMetadata,
   SessionPayload,
+  SupabaseMigrationResponse,
   UnitRecord,
   UserRole,
   WaterReadingRecord,
@@ -73,8 +74,21 @@ export const api = {
     return requestJson<AuthStatusResponse>('/api/auth/status');
   },
 
-  getLocalVaultRecords(): Promise<{ records: EncryptedApartmentEnvelope[] }> {
-    return requestJson<{ records: EncryptedApartmentEnvelope[] }>('/api/vault/local-records');
+  getCurrentVaultRecord(token: string): Promise<{ record: EncryptedApartmentEnvelope }> {
+    return requestJson<{ record: EncryptedApartmentEnvelope }>('/api/vault/current-record', {
+      token,
+    });
+  },
+
+  migrateFirebaseToSupabase(
+    token: string,
+    payload: { firebaseRecords: EncryptedApartmentEnvelope[]; ownerUid?: string }
+  ): Promise<SupabaseMigrationResponse> {
+    return requestJson<SupabaseMigrationResponse>('/api/migrate/firebase-to-supabase', {
+      method: 'POST',
+      token,
+      body: payload,
+    });
   },
 
   registerApartment(payload: {
@@ -100,6 +114,10 @@ export const api = {
     return requestJson('/api/auth/login', { method: 'POST', body: payload });
   },
 
+  logout(token: string): Promise<{ ok: boolean }> {
+    return requestJson('/api/auth/logout', { method: 'POST', token });
+  },
+
   getLedger(token: string): Promise<LedgerDataset> {
     return requestJson<LedgerDataset>('/api/ledger', { token });
   },
@@ -117,7 +135,7 @@ export const api = {
 
   updatePasswords(
     token: string,
-    payload: { memberPassword?: string; adminPassword?: string }
+    payload: { memberPassword?: string; adminPassword?: string; currentAdminPassword?: string }
   ): Promise<{
     ok: boolean;
     security: SecurityMetadata;
@@ -398,10 +416,11 @@ export const api = {
 };
 
 export function triggerFileDownload(blob: Blob, filename: string): void {
+  const safeFilename = filename.replace(/[^A-Za-z0-9._-]/g, '_') || 'download';
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = filename;
+  a.download = safeFilename;
   document.body.appendChild(a);
   a.click();
   a.remove();

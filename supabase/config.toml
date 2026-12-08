@@ -1,0 +1,10 @@
+project_id = "iixfeijnxpfpghcpazgo"
+
+[api]
+enabled = true
+schemas = ["public"]
+extra_search_path = ["public"]
+max_rows = 1000
+
+[db]
+major_version = 15

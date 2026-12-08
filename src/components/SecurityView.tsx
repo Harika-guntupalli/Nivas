@@ -11,6 +11,7 @@ interface SecurityViewProps {
   onUpdatePasswords: (payload: {
     memberPassword?: string;
     adminPassword?: string;
+    currentAdminPassword?: string;
   }) => Promise<void>;
 }
 
@@ -35,6 +36,7 @@ export function SecurityView({
 
   const [newMemberPassword, setNewMemberPassword] = useState('');
   const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [currentAdminPassword, setCurrentAdminPassword] = useState('');
   const [showPasswords, setShowPasswords] = useState(false);
   const [savingPw, setSavingPw] = useState(false);
   const [pwMsg, setPwMsg] = useState<string | null>(null);
@@ -72,12 +74,17 @@ export function SecurityView({
       setPwErr('Enter a new shared member password or admin password to update.');
       return;
     }
+    if (newAdminPassword && !currentAdminPassword) {
+      setPwErr('Enter your current admin password to confirm changing the admin password.');
+      return;
+    }
     setSavingPw(true);
     const savedMemberPw = newMemberPassword || null;
     try {
       await onUpdatePasswords({
         memberPassword: newMemberPassword || undefined,
         adminPassword: newAdminPassword || undefined,
+        currentAdminPassword: newAdminPassword ? currentAdminPassword : undefined,
       });
       if (savedMemberPw) {
         setLastSetMemberPassword(savedMemberPw);
@@ -90,6 +97,7 @@ export function SecurityView({
       );
       setNewMemberPassword('');
       setNewAdminPassword('');
+      setCurrentAdminPassword('');
     } catch (err) {
       setPwErr(err instanceof Error ? err.message : 'Unable to update passwords.');
     } finally {
@@ -206,6 +214,22 @@ export function SecurityView({
                     ? `Last updated: ${formatDisplayDate(security.adminPasswordUpdatedAt)}`
                     : 'Stored as a salted scrypt hash on the server.'}
               </p>
+
+              {newAdminPassword && !security.envAdminOverride && (
+                <div className="mt-3">
+                  <label className="block text-xs font-medium text-slate-700">
+                    Current Admin Password * (required to confirm)
+                  </label>
+                  <input
+                    type={showPasswords ? 'text' : 'password'}
+                    required
+                    value={currentAdminPassword}
+                    onChange={(e) => setCurrentAdminPassword(e.target.value)}
+                    placeholder="Enter current admin password"
+                    className="mt-1 w-full rounded-md border border-slate-300 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#1B365D]"
+                  />
+                </div>
+              )}
             </div>
           </div>
 

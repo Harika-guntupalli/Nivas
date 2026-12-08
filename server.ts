@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import http from 'node:http';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
@@ -24,13 +25,21 @@ import {
 } from './src/types/ledger.ts';
 import {
   EncryptedLedgerVault,
+  MAX_STORED_APARTMENTS,
+  revokeSessionToken,
   signSessionToken,
   verifySessionToken,
   type ApartmentVaultEntry,
 } from './server/cryptoVault.ts';
+import {
+  getSupabaseConfigIssue,
+  getSupabaseUrl,
+  isSupabaseConfigured,
+} from './server/supabaseVault.ts';
 
 interface AuthenticatedRequest extends Request {
   auth?: SessionPayload;
+  authToken?: string;
   apartment?: ApartmentVaultEntry;
 }
 
@@ -42,22 +51,61 @@ const CODE_REGEX = /^[A-Za-z0-9_-]{3,24}$/;
 const vault = new EncryptedLedgerVault();
 const app = express();
 
+app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(express.json({ limit: '1mb' }));
 
-app.use((_req, res, next) => {
+app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
+
+// Prevent browser/proxy caching of sensitive financial & resident API responses,
+// and block cross-origin mutating API requests when an Origin header is supplied.
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    const originHeader = req.headers.origin;
+    if (originHeader) {
+      const forwardedHost =
+        typeof req.headers['x-forwarded-host'] === 'string'
+          ? req.headers['x-forwarded-host'].split(',')[0].trim().toLowerCase()
+          : '';
+      const hostHeader = (forwardedHost || req.headers.host || '').toLowerCase();
+      try {
+        const originHost = new URL(originHeader).host.toLowerCase();
+        if (!hostHeader || originHost !== hostHeader) {
+          res.status(403).json({ error: 'Cross-origin request blocked.' });
+          return;
+        }
+      } catch {
+        res.status(403).json({ error: 'Invalid request origin.' });
+        return;
+      }
+    }
+  }
   next();
 });
 
 const authAttempts = new Map<string, { count: number; resetAt: number }>();
 const AUTH_WINDOW_MS = 15 * 60 * 1000;
-const AUTH_MAX_ATTEMPTS = 25;
+const AUTH_MAX_ATTEMPTS = 15;
 
 function rateLimitAuth(req: Request, res: Response, next: NextFunction): void {
   const key = req.ip || 'unknown';
   const now = Date.now();
+  if (authAttempts.size > 1000) {
+    for (const [ip, item] of authAttempts.entries()) {
+      if (now > item.resetAt) authAttempts.delete(ip);
+    }
+  }
   const entry = authAttempts.get(key);
   if (!entry || now > entry.resetAt) {
     authAttempts.set(key, { count: 1, resetAt: now + AUTH_WINDOW_MS });
@@ -76,7 +124,7 @@ function rateLimitAuth(req: Request, res: Response, next: NextFunction): void {
 
 function sanitizeText(value: unknown, maxLength: number): string {
   if (typeof value !== 'string') return '';
-  return value.trim().slice(0, maxLength);
+  return value.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, maxLength);
 }
 
 function parseFiniteNumber(value: unknown, min = 0, max = 100_000_000): number | null {
@@ -114,6 +162,7 @@ function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunctio
     return;
   }
   req.auth = session;
+  req.authToken = token;
   req.apartment = apartment;
   next();
 }
@@ -137,13 +186,51 @@ app.get('/api/auth/status', (_req, res) => {
   });
 });
 
-app.get('/api/vault/local-records', (_req, res) => {
-  // Returns only already-encrypted AES-256-GCM apartment envelopes (zero plaintext PII)
-  // so existing local apartments can be synced into Cloud Firestore by the authenticated owner.
-  res.json({ records: vault.listEncryptedRecords() });
+app.get('/api/vault/current-record', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+  // Admin-only endpoint returning only the currently authenticated admin's own encrypted envelope
+  // so it can be synced to Cloud Firestore without exposing any other apartment's hashes or ciphertext.
+  const record = vault.exportEncryptedRecord(req.apartment!.id);
+  if (!record) {
+    res.status(404).json({ error: 'Encrypted apartment record not found.' });
+    return;
+  }
+  res.json({ record });
 });
 
+app.post(
+  '/api/vault/migrate-supabase',
+  requireAuth,
+  requireAdmin,
+  async (req: AuthenticatedRequest, res) => {
+    if (!isSupabaseConfigured()) {
+      res.status(503).json({
+        error:
+          getSupabaseConfigIssue() ||
+          'Supabase migration requires SUPABASE_SERVICE_ROLE_KEY to be set in server secrets.',
+      });
+      return;
+    }
+    const result = await vault.syncApartmentToSupabase(req.apartment!.id, 'cloud_migrate');
+    if (!result.ok) {
+      res.status(502).json({ error: result.error || 'Supabase migration failed.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      apartmentId: req.apartment!.id,
+      projectUrl: getSupabaseUrl(),
+    });
+  }
+);
+
 app.post('/api/auth/register-apartment', rateLimitAuth, (req, res) => {
+  if (vault.getApartmentCount() >= MAX_STORED_APARTMENTS) {
+    res.status(429).json({
+      error: 'Maximum apartment capacity reached on this server instance.',
+    });
+    return;
+  }
+
   const buildingName = sanitizeText(req.body?.buildingName, 120);
   const rawCode = sanitizeText(req.body?.apartmentCode, 24).toUpperCase();
   const adminPassword = typeof req.body?.adminPassword === 'string' ? req.body.adminPassword : '';
@@ -210,13 +297,12 @@ app.post('/api/auth/login', rateLimitAuth, (req, res) => {
     res.status(400).json({ error: 'Please select an access mode and enter the given password.' });
     return;
   }
-
-  // Hydrate encrypted apartment envelope fetched from Cloud Firestore if provided
-  if (req.body?.cloudRecord) {
-    vault.hydrateEncryptedRecord(req.body.cloudRecord);
+  if (password.length > 128) {
+    res.status(400).json({ error: 'Password exceeds maximum allowed length.' });
+    return;
   }
 
-  const result = vault.authenticateAndUnlock(identifier, role, password);
+  const result = vault.authenticateAndUnlock(identifier, role, password, req.body?.cloudRecord);
   if (!result.ok) {
     res.status(result.status).json({ error: result.error });
     return;
@@ -226,83 +312,108 @@ app.post('/api/auth/login', rateLimitAuth, (req, res) => {
   res.json({ token, session });
 });
 
+app.post('/api/auth/logout', requireAuth, (req: AuthenticatedRequest, res) => {
+  if (req.authToken && req.auth) {
+    revokeSessionToken(req.authToken, req.auth.expiresAt);
+  }
+  res.json({ ok: true });
+});
+
 app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json({ session: req.auth });
 });
 
-app.put('/api/auth/passwords', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
-  const apartment = req.apartment!;
-  const newMemberPassword =
-    typeof req.body?.memberPassword === 'string' ? req.body.memberPassword : '';
-  const newAdminPassword =
-    typeof req.body?.adminPassword === 'string' ? req.body.adminPassword : '';
+app.put(
+  '/api/auth/passwords',
+  rateLimitAuth,
+  requireAuth,
+  requireAdmin,
+  (req: AuthenticatedRequest, res) => {
+    const apartment = req.apartment!;
+    const newMemberPassword =
+      typeof req.body?.memberPassword === 'string' ? req.body.memberPassword : '';
+    const newAdminPassword =
+      typeof req.body?.adminPassword === 'string' ? req.body.adminPassword : '';
+    const currentAdminPassword =
+      typeof req.body?.currentAdminPassword === 'string' ? req.body.currentAdminPassword : '';
 
-  if (!newMemberPassword && !newAdminPassword) {
-    res.status(400).json({ error: 'Provide a new member password or admin password to update.' });
-    return;
+    if (!newMemberPassword && !newAdminPassword) {
+      res.status(400).json({ error: 'Provide a new member password or admin password to update.' });
+      return;
+    }
+
+    if (newMemberPassword) {
+      if (newMemberPassword.length < 6 || newMemberPassword.length > 128) {
+        res.status(400).json({ error: 'Shared member password must be 6 to 128 characters.' });
+        return;
+      }
+      if (
+        (newAdminPassword && newMemberPassword === newAdminPassword) ||
+        (!newAdminPassword && vault.verifyAdminLogin(apartment, newMemberPassword))
+      ) {
+        res.status(400).json({
+          error: 'Shared member password must be different from the admin password.',
+        });
+        return;
+      }
+    }
+
+    if (newAdminPassword) {
+      if (vault.isEnvAdminConfigured()) {
+        res.status(400).json({
+          error:
+            'Admin password is managed by the ADMIN_PASSCODE environment secret and cannot be overwritten here.',
+        });
+        return;
+      }
+      if (
+        !currentAdminPassword ||
+        currentAdminPassword.length > 128 ||
+        !vault.verifyAdminLogin(apartment, currentAdminPassword)
+      ) {
+        res.status(403).json({
+          error: 'Current admin password is required and must match to set a new admin password.',
+        });
+        return;
+      }
+      if (newAdminPassword.length < 8 || newAdminPassword.length > 128) {
+        res.status(400).json({ error: 'Admin password must be 8 to 128 characters.' });
+        return;
+      }
+      if (
+        !newMemberPassword &&
+        apartment.auth.memberPasswordHash &&
+        vault.verifyMemberLogin(apartment, newAdminPassword)
+      ) {
+        res.status(400).json({
+          error: 'Admin password must be different from the shared member password.',
+        });
+        return;
+      }
+    }
+
+    vault.updateApartmentPasswords(apartment.id, {
+      newMemberPassword: newMemberPassword || undefined,
+      newAdminPassword: newAdminPassword || undefined,
+    });
+
+    let refreshedToken: string | null = null;
+    let refreshedSession: SessionPayload | null = null;
+    if (newAdminPassword) {
+      const signed = signSessionToken(apartment, 'admin');
+      refreshedToken = signed.token;
+      refreshedSession = signed.session;
+    }
+
+    res.json({
+      ok: true,
+      security: vault.getSecurityMetadata(apartment),
+      token: refreshedToken,
+      session: refreshedSession,
+      encryptedRecord: vault.exportEncryptedRecord(apartment.id),
+    });
   }
-
-  if (newMemberPassword) {
-    if (newMemberPassword.length < 6 || newMemberPassword.length > 128) {
-      res.status(400).json({ error: 'Shared member password must be 6 to 128 characters.' });
-      return;
-    }
-    if (
-      (newAdminPassword && newMemberPassword === newAdminPassword) ||
-      (!newAdminPassword && vault.verifyAdminLogin(apartment, newMemberPassword))
-    ) {
-      res.status(400).json({
-        error: 'Shared member password must be different from the admin password.',
-      });
-      return;
-    }
-  }
-
-  if (newAdminPassword) {
-    if (vault.isEnvAdminConfigured()) {
-      res.status(400).json({
-        error:
-          'Admin password is managed by the ADMIN_PASSCODE environment secret and cannot be overwritten here.',
-      });
-      return;
-    }
-    if (newAdminPassword.length < 8 || newAdminPassword.length > 128) {
-      res.status(400).json({ error: 'Admin password must be 8 to 128 characters.' });
-      return;
-    }
-    if (
-      !newMemberPassword &&
-      apartment.auth.memberPasswordHash &&
-      vault.verifyMemberLogin(apartment, newAdminPassword)
-    ) {
-      res.status(400).json({
-        error: 'Admin password must be different from the shared member password.',
-      });
-      return;
-    }
-  }
-
-  vault.updateApartmentPasswords(apartment.id, {
-    newMemberPassword: newMemberPassword || undefined,
-    newAdminPassword: newAdminPassword || undefined,
-  });
-
-  let refreshedToken: string | null = null;
-  let refreshedSession: SessionPayload | null = null;
-  if (newAdminPassword) {
-    const signed = signSessionToken(apartment, 'admin');
-    refreshedToken = signed.token;
-    refreshedSession = signed.session;
-  }
-
-  res.json({
-    ok: true,
-    security: vault.getSecurityMetadata(apartment),
-    token: refreshedToken,
-    session: refreshedSession,
-    encryptedRecord: vault.exportEncryptedRecord(apartment.id),
-  });
-});
+);
 
 // ---------- Scoped Apartment Ledger Read Endpoint ----------
 
@@ -1610,7 +1721,43 @@ app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'API endpoint not found.' });
 });
 
+app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+  if (!req.path.startsWith('/api')) {
+    next(err);
+    return;
+  }
+  if (
+    err &&
+    typeof err === 'object' &&
+    'type' in err &&
+    (err as { type?: string }).type === 'entity.too.large'
+  ) {
+    res.status(413).json({ error: 'Request payload is too large.' });
+    return;
+  }
+  if (err instanceof SyntaxError && 'status' in err && (err as { status?: number }).status === 400) {
+    res.status(400).json({ error: 'Invalid JSON request body.' });
+    return;
+  }
+  res.status(500).json({ error: 'An unexpected server error occurred.' });
+});
+
 async function startServer(): Promise<void> {
+  const supabaseIssue = getSupabaseConfigIssue();
+  if (supabaseIssue) {
+    console.info(`Supabase vault sync paused: ${supabaseIssue}`);
+  } else if (isSupabaseConfigured()) {
+    const loaded = await vault.hydrateFromSupabaseOnStartup();
+    const postHydrateIssue = getSupabaseConfigIssue();
+    if (!postHydrateIssue) {
+      console.log(
+        `Supabase vault sync ready (${getSupabaseUrl()}): ${loaded} apartment(s) hydrated.`
+      );
+    }
+  }
+
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
@@ -1620,13 +1767,16 @@ async function startServer(): Promise<void> {
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`NivasLedger server listening on http://0.0.0.0:${PORT}`);
   });
 }

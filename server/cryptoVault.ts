@@ -10,6 +10,12 @@ import type {
   UserRole,
 } from '../src/types/ledger.ts';
 import { createSeedData, type VaultCoreData } from './seedData.ts';
+import {
+  isSupabaseConfigured,
+  loadAllApartmentsFromSupabase,
+  upsertApartmentToSupabase,
+  type SupabaseAuditAction,
+} from './supabaseVault.ts';
 
 export interface AuthCredentials {
   adminPasswordHash: string | null;
@@ -92,6 +98,178 @@ const SCRYPT_N = 16384;
 const SCRYPT_R = 8;
 const SCRYPT_P = 1;
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+export const MAX_STORED_APARTMENTS = 100;
+
+const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{4,64}$/;
+const SAFE_CODE_REGEX = /^[A-Z0-9_-]{3,24}$/;
+const SCRYPT_HASH_REGEX = /^scrypt:[0-9a-f]{32}:[0-9a-f]{128}$/;
+const HEX_12_BYTES_REGEX = /^[0-9a-f]{24}$/;
+const HEX_16_BYTES_REGEX = /^[0-9a-f]{32}$/;
+const HEX_EVEN_REGEX = /^(?:[0-9a-f]{2})+$/;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+// In-memory denylist of explicitly signed-out tokens (sha256(token) -> expiresAt)
+const revokedTokens = new Map<string, number>();
+
+function hasOwn<T extends object>(obj: T, key: string): boolean {
+  if (!key || FORBIDDEN_KEYS.has(key)) return false;
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function hashTokenForDenylist(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function pruneRevokedTokens(now: number): void {
+  if (revokedTokens.size < 256) return;
+  for (const [hash, exp] of revokedTokens.entries()) {
+    if (now > exp) {
+      revokedTokens.delete(hash);
+    }
+  }
+}
+
+export function revokeSessionToken(token: string, expiresAt: number): void {
+  if (!token) return;
+  const now = Date.now();
+  pruneRevokedTokens(now);
+  revokedTokens.set(hashTokenForDenylist(token), Math.max(expiresAt, now + 60_000));
+}
+
+function isTokenRevoked(token: string): boolean {
+  const hash = hashTokenForDenylist(token);
+  const exp = revokedTokens.get(hash);
+  if (exp === undefined) return false;
+  if (Date.now() > exp) {
+    revokedTokens.delete(hash);
+    return false;
+  }
+  return true;
+}
+
+function validateWrappedDekEnvelope(raw: unknown): WrappedKeyEnvelope | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const env = raw as Partial<WrappedKeyEnvelope>;
+  if (
+    env.algorithm !== 'aes-256-gcm' ||
+    (env.pepperMode !== 'none' && env.pepperMode !== 'env') ||
+    typeof env.salt !== 'string' ||
+    !HEX_16_BYTES_REGEX.test(env.salt) ||
+    typeof env.iv !== 'string' ||
+    !HEX_12_BYTES_REGEX.test(env.iv) ||
+    typeof env.tag !== 'string' ||
+    !HEX_16_BYTES_REGEX.test(env.tag) ||
+    typeof env.ciphertext !== 'string' ||
+    env.ciphertext.length < 32 ||
+    env.ciphertext.length > 256 ||
+    !HEX_EVEN_REGEX.test(env.ciphertext)
+  ) {
+    return null;
+  }
+  return {
+    algorithm: 'aes-256-gcm',
+    pepperMode: env.pepperMode,
+    salt: env.salt,
+    iv: env.iv,
+    tag: env.tag,
+    ciphertext: env.ciphertext,
+  };
+}
+
+function parseValidatedCloudRecord(raw: unknown): StoredApartmentRecord | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Partial<EncryptedApartmentEnvelope>;
+  if (
+    typeof rec.id !== 'string' ||
+    !SAFE_ID_REGEX.test(rec.id) ||
+    FORBIDDEN_KEYS.has(rec.id) ||
+    typeof rec.code !== 'string' ||
+    !SAFE_CODE_REGEX.test(rec.code.trim().toUpperCase()) ||
+    typeof rec.buildingName !== 'string' ||
+    !rec.buildingName.trim() ||
+    !rec.auth ||
+    typeof rec.auth !== 'object' ||
+    Array.isArray(rec.auth) ||
+    !rec.encryptedLedger ||
+    typeof rec.encryptedLedger !== 'object' ||
+    Array.isArray(rec.encryptedLedger) ||
+    rec.encryptedLedger.algorithm !== 'aes-256-gcm' ||
+    typeof rec.encryptedLedger.iv !== 'string' ||
+    !HEX_12_BYTES_REGEX.test(rec.encryptedLedger.iv) ||
+    typeof rec.encryptedLedger.tag !== 'string' ||
+    !HEX_16_BYTES_REGEX.test(rec.encryptedLedger.tag) ||
+    typeof rec.encryptedLedger.ciphertext !== 'string' ||
+    rec.encryptedLedger.ciphertext.length < 2 ||
+    rec.encryptedLedger.ciphertext.length > 750_000 ||
+    !HEX_EVEN_REGEX.test(rec.encryptedLedger.ciphertext)
+  ) {
+    return null;
+  }
+
+  const adminHash =
+    typeof rec.auth.adminPasswordHash === 'string' &&
+    SCRYPT_HASH_REGEX.test(rec.auth.adminPasswordHash)
+      ? rec.auth.adminPasswordHash
+      : null;
+  const memberHash =
+    typeof rec.auth.memberPasswordHash === 'string' &&
+    SCRYPT_HASH_REGEX.test(rec.auth.memberPasswordHash)
+      ? rec.auth.memberPasswordHash
+      : null;
+  if (!adminHash && !memberHash) return null;
+
+  const wrappedDekAdmin = rec.wrappedDekAdmin
+    ? validateWrappedDekEnvelope(rec.wrappedDekAdmin)
+    : null;
+  const wrappedDekMember = rec.wrappedDekMember
+    ? validateWrappedDekEnvelope(rec.wrappedDekMember)
+    : null;
+  if (!wrappedDekAdmin && !wrappedDekMember) return null;
+
+  const sanitizeIso = (v: unknown, fallback: string): string => {
+    if (typeof v !== 'string') return fallback;
+    const trimmed = v.trim().slice(0, 40);
+    return trimmed.length >= 10 ? trimmed : fallback;
+  };
+
+  const nowIso = new Date().toISOString();
+  const adminTokenVersion = Number.isInteger(rec.auth.adminTokenVersion)
+    ? Math.max(1, Math.min(100_000, rec.auth.adminTokenVersion))
+    : 1;
+  const memberTokenVersion = Number.isInteger(rec.auth.memberTokenVersion)
+    ? Math.max(1, Math.min(100_000, rec.auth.memberTokenVersion))
+    : 1;
+
+  return {
+    id: rec.id,
+    code: rec.code.trim().toUpperCase(),
+    buildingName: rec.buildingName.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 120),
+    createdAt: sanitizeIso(rec.createdAt, nowIso),
+    auth: {
+      adminPasswordHash: adminHash,
+      memberPasswordHash: memberHash,
+      adminPasswordUpdatedAt: rec.auth.adminPasswordUpdatedAt
+        ? sanitizeIso(rec.auth.adminPasswordUpdatedAt, nowIso)
+        : null,
+      memberPasswordUpdatedAt: rec.auth.memberPasswordUpdatedAt
+        ? sanitizeIso(rec.auth.memberPasswordUpdatedAt, nowIso)
+        : null,
+      adminTokenVersion,
+      memberTokenVersion,
+    },
+    wrappedDekAdmin,
+    wrappedDekMember,
+    wrappedDekEnvAdmin: null,
+    wrappedDekEnv: null,
+    encryptedLedger: {
+      algorithm: 'aes-256-gcm',
+      iv: rec.encryptedLedger.iv,
+      tag: rec.encryptedLedger.tag,
+      ciphertext: rec.encryptedLedger.ciphertext,
+      updatedAt: sanitizeIso(rec.encryptedLedger.updatedAt, nowIso),
+    },
+  };
+}
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -278,8 +456,11 @@ export function verifySessionToken(
   token: string,
   apartments: Record<string, StoredApartmentRecord>
 ): SessionPayload | null {
-  if (!token || !token.includes('.')) return null;
-  const [payloadB64, signatureB64] = token.split('.');
+  if (!token || !token.includes('.') || token.length > 4096) return null;
+  if (isTokenRevoked(token)) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payloadB64, signatureB64] = parts;
   if (!payloadB64 || !signatureB64) return null;
 
   const expectedSig = crypto
@@ -304,6 +485,9 @@ export function verifySessionToken(
 
     if (claims.role !== 'admin' && claims.role !== 'member') return null;
     if (typeof claims.expiresAt !== 'number' || Date.now() > claims.expiresAt) return null;
+    if (typeof claims.apartmentId !== 'string' || !hasOwn(apartments, claims.apartmentId)) {
+      return null;
+    }
 
     const apartment = apartments[claims.apartmentId];
     if (!apartment) return null;
@@ -359,7 +543,13 @@ export class EncryptedLedgerVault {
         ) {
           this.lastEncryptedAt = parsed.updatedAt || new Date().toISOString();
           this.encryptedBytes = Buffer.byteLength(raw, 'utf8');
-          return parsed.apartments;
+          const safeMap: Record<string, StoredApartmentRecord> = Object.create(null);
+          for (const [key, val] of Object.entries(parsed.apartments)) {
+            if (!FORBIDDEN_KEYS.has(key) && val && typeof val === 'object') {
+              safeMap[key] = val;
+            }
+          }
+          return safeMap;
         }
 
         // Legacy Version 2 migration if DATA_ENCRYPTION_KEY was configured
@@ -438,7 +628,7 @@ export class EncryptedLedgerVault {
       }
     }
 
-    this.storedApartments = {};
+    this.storedApartments = Object.create(null);
     this.writeVaultFile();
     return this.storedApartments;
   }
@@ -496,10 +686,96 @@ export class EncryptedLedgerVault {
     }
 
     this.writeVaultFile();
+
+    if (isSupabaseConfigured()) {
+      for (const id of idsToSync) {
+        if (hasOwn(this.storedApartments, id)) {
+          this.syncStoredToSupabase(this.storedApartments[id], 'update');
+        }
+      }
+    }
+  }
+
+  private syncStoredToSupabase(
+    record: StoredApartmentRecord,
+    action: SupabaseAuditAction
+  ): void {
+    if (!isSupabaseConfigured()) return;
+    void upsertApartmentToSupabase(record, action).catch(() => {
+      // Non-fatal; local encrypted vault already persisted
+    });
+  }
+
+  public async hydrateFromSupabaseOnStartup(): Promise<number> {
+    if (!isSupabaseConfigured()) return 0;
+    const remoteRecords = await loadAllApartmentsFromSupabase();
+    if (!remoteRecords) return 0;
+
+    let changed = false;
+    const remoteIds = new Set<string>();
+
+    for (const remote of remoteRecords) {
+      if (FORBIDDEN_KEYS.has(remote.id)) continue;
+      remoteIds.add(remote.id);
+
+      const existing = hasOwn(this.storedApartments, remote.id)
+        ? this.storedApartments[remote.id]
+        : null;
+      const remoteUpdated = remote.encryptedLedger.updatedAt || '';
+      const existingUpdated = existing?.encryptedLedger.updatedAt || '';
+      const remotePwTime =
+        (remote.auth.adminPasswordUpdatedAt || '') > (remote.auth.memberPasswordUpdatedAt || '')
+          ? remote.auth.adminPasswordUpdatedAt || ''
+          : remote.auth.memberPasswordUpdatedAt || '';
+      const existingPwTime = existing
+        ? (existing.auth.adminPasswordUpdatedAt || '') >
+          (existing.auth.memberPasswordUpdatedAt || '')
+          ? existing.auth.adminPasswordUpdatedAt || ''
+          : existing.auth.memberPasswordUpdatedAt || ''
+        : '';
+
+      if (!existing || remoteUpdated > existingUpdated || remotePwTime > existingPwTime) {
+        this.storedApartments[remote.id] = remote;
+        this.unlockedCache.delete(remote.id);
+        changed = true;
+      } else if (existing && (existingUpdated > remoteUpdated || existingPwTime > remotePwTime)) {
+        // Local record is newer than Supabase; push local update up to Supabase
+        void upsertApartmentToSupabase(existing, 'cloud_migrate');
+      }
+    }
+
+    // Backfill any local-only apartments into Supabase
+    for (const local of Object.values(this.storedApartments)) {
+      if (!remoteIds.has(local.id)) {
+        void upsertApartmentToSupabase(local, 'cloud_migrate');
+      }
+    }
+
+    if (changed) {
+      this.writeVaultFile();
+    }
+
+    return remoteRecords.length;
+  }
+
+  public async syncApartmentToSupabase(
+    apartmentId: string,
+    action: SupabaseAuditAction = 'cloud_migrate'
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!hasOwn(this.storedApartments, apartmentId)) {
+      return { ok: false, error: 'Apartment not found.' };
+    }
+    return upsertApartmentToSupabase(this.storedApartments[apartmentId], action, {
+      forceRetry: true,
+    });
   }
 
   public getStoredApartmentsMap(): Record<string, StoredApartmentRecord> {
     return this.storedApartments;
+  }
+
+  public getApartmentCount(): number {
+    return Object.keys(this.storedApartments).length;
   }
 
   public listApartmentSummaries(): ApartmentSummary[] {
@@ -517,7 +793,7 @@ export class EncryptedLedgerVault {
   public findStoredApartmentByIdentifier(identifier: string): StoredApartmentRecord | null {
     const trimmed = identifier.trim();
     if (!trimmed) return null;
-    if (this.storedApartments[trimmed]) return this.storedApartments[trimmed];
+    if (hasOwn(this.storedApartments, trimmed)) return this.storedApartments[trimmed];
     const lower = trimmed.toLowerCase();
     return (
       Object.values(this.storedApartments).find(
@@ -528,6 +804,7 @@ export class EncryptedLedgerVault {
   }
 
   public exportEncryptedRecord(apartmentId: string): EncryptedApartmentEnvelope | null {
+    if (!hasOwn(this.storedApartments, apartmentId)) return null;
     const stored = this.storedApartments[apartmentId];
     if (!stored) return null;
     return {
@@ -542,95 +819,130 @@ export class EncryptedLedgerVault {
     };
   }
 
-  public listEncryptedRecords(): EncryptedApartmentEnvelope[] {
-    return Object.values(this.storedApartments)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .map((stored) => ({
-        id: stored.id,
-        code: stored.code,
-        buildingName: stored.buildingName,
-        createdAt: stored.createdAt,
-        auth: stored.auth,
-        wrappedDekAdmin: stored.wrappedDekAdmin,
-        wrappedDekMember: stored.wrappedDekMember,
-        encryptedLedger: stored.encryptedLedger,
-      }));
-  }
+  private tryAuthenticateCloudRecord(
+    raw: unknown,
+    role: UserRole,
+    password: string
+  ):
+    | { ok: true; apartment: ApartmentVaultEntry }
+    | { ok: false; rejectedOverwrite?: boolean } {
+    const incoming = parseValidatedCloudRecord(raw);
+    if (!incoming) return { ok: false };
 
-  public hydrateEncryptedRecord(raw: unknown): boolean {
-    if (!raw || typeof raw !== 'object') return false;
-    const rec = raw as Partial<EncryptedApartmentEnvelope>;
-    if (
-      typeof rec.id !== 'string' ||
-      !/^[a-zA-Z0-9_-]{4,64}$/.test(rec.id) ||
-      typeof rec.code !== 'string' ||
-      !/^[A-Z0-9_-]{3,24}$/.test(rec.code.toUpperCase()) ||
-      typeof rec.buildingName !== 'string' ||
-      !rec.buildingName.trim() ||
-      !rec.auth ||
-      typeof rec.auth !== 'object' ||
-      !rec.encryptedLedger ||
-      typeof rec.encryptedLedger !== 'object' ||
-      rec.encryptedLedger.algorithm !== 'aes-256-gcm' ||
-      typeof rec.encryptedLedger.iv !== 'string' ||
-      typeof rec.encryptedLedger.tag !== 'string' ||
-      typeof rec.encryptedLedger.ciphertext !== 'string'
-    ) {
-      return false;
+    // 1. Verify caller knows a valid password for the incoming cloud record BEFORE touching disk
+    if (role === 'admin') {
+      if (!this.verifyAdminLogin(incoming, password)) return { ok: false };
+    } else {
+      if (!incoming.auth.memberPasswordHash || !this.verifyMemberLogin(incoming, password)) {
+        return { ok: false };
+      }
     }
 
-    const existing = this.storedApartments[rec.id];
-    const incomingUpdated = rec.encryptedLedger.updatedAt || '';
-    const existingUpdated = existing?.encryptedLedger.updatedAt || '';
-    const incomingPwTime =
-      (rec.auth.adminPasswordUpdatedAt || '') > (rec.auth.memberPasswordUpdatedAt || '')
-        ? rec.auth.adminPasswordUpdatedAt || ''
-        : rec.auth.memberPasswordUpdatedAt || '';
-    const existingPwTime = existing
-      ? (existing.auth.adminPasswordUpdatedAt || '') >
-        (existing.auth.memberPasswordUpdatedAt || '')
-        ? existing.auth.adminPasswordUpdatedAt || ''
-        : existing.auth.memberPasswordUpdatedAt || ''
-      : '';
+    // 2. Unwrap DEK and verify AES-256-GCM integrity of incoming ledger in memory
+    const incomingDek =
+      role === 'admin'
+        ? unwrapDekWithSecret(incoming.wrappedDekAdmin, password)
+        : unwrapDekWithSecret(incoming.wrappedDekMember, password);
+    if (!incomingDek) return { ok: false };
 
-    const shouldReplace =
-      !existing ||
-      incomingUpdated > existingUpdated ||
-      incomingPwTime > existingPwTime;
+    const incomingCore = decryptLedgerPayload(incoming.encryptedLedger, incomingDek);
+    if (!incomingCore) return { ok: false };
 
-    if (!shouldReplace) return true;
+    // 3. Check for existing local record by ID or colliding apartment code
+    const existingById = hasOwn(this.storedApartments, incoming.id)
+      ? this.storedApartments[incoming.id]
+      : null;
+    const existingByCode = Object.values(this.storedApartments).find(
+      (apt) => apt.code.toUpperCase() === incoming.code && apt.id !== incoming.id
+    );
+    if (existingByCode) {
+      // Block apartment code hijacking against a different local apartment
+      return { ok: false, rejectedOverwrite: true };
+    }
 
-    const normalizedCode = rec.code.trim().toUpperCase();
+    if (existingById) {
+      // Cryptographic DEK-continuity proof: incomingDek MUST decrypt existingById's
+      // AES-256-GCM ledger ciphertext. Because an apartment's 256-bit DEK never changes
+      // across ledger edits or password rotations, forged cloudRecords cannot pass this check.
+      const existingCheck = decryptLedgerPayload(existingById.encryptedLedger, incomingDek);
+      if (!existingCheck) {
+        return { ok: false, rejectedOverwrite: true };
+      }
+
+      const incomingUpdated = incoming.encryptedLedger.updatedAt || '';
+      const existingUpdated = existingById.encryptedLedger.updatedAt || '';
+      const incomingPwTime =
+        (incoming.auth.adminPasswordUpdatedAt || '') >
+        (incoming.auth.memberPasswordUpdatedAt || '')
+          ? incoming.auth.adminPasswordUpdatedAt || ''
+          : incoming.auth.memberPasswordUpdatedAt || '';
+      const existingPwTime =
+        (existingById.auth.adminPasswordUpdatedAt || '') >
+        (existingById.auth.memberPasswordUpdatedAt || '')
+          ? existingById.auth.adminPasswordUpdatedAt || ''
+          : existingById.auth.memberPasswordUpdatedAt || '';
+
+      const shouldReplace =
+        incomingUpdated > existingUpdated || incomingPwTime > existingPwTime;
+
+      if (shouldReplace) {
+        const merged: StoredApartmentRecord = {
+          ...incoming,
+          wrappedDekAdmin: incoming.wrappedDekAdmin ?? existingById.wrappedDekAdmin,
+          wrappedDekMember: incoming.wrappedDekMember ?? existingById.wrappedDekMember,
+          wrappedDekEnvAdmin: existingById.wrappedDekEnvAdmin,
+          wrappedDekEnv: existingById.wrappedDekEnv,
+        };
+        this.storedApartments[incoming.id] = merged;
+        const entry: ApartmentVaultEntry = {
+          id: merged.id,
+          code: merged.code,
+          createdAt: merged.createdAt,
+          ...incomingCore,
+          auth: merged.auth,
+        };
+        this.unlockedCache.set(merged.id, { dek: incomingDek, entry });
+        this.writeVaultFile();
+        this.syncStoredToSupabase(merged, 'cloud_migrate');
+        return { ok: true, apartment: entry };
+      }
+
+      // Local copy is newer or equal; return unlocked local copy
+      const localEntry: ApartmentVaultEntry = {
+        id: existingById.id,
+        code: existingById.code,
+        createdAt: existingById.createdAt,
+        ...existingCheck,
+        auth: existingById.auth,
+      };
+      this.unlockedCache.set(existingById.id, { dek: incomingDek, entry: localEntry });
+      return { ok: true, apartment: localEntry };
+    }
+
+    // 4. Hydrating a cloud-saved apartment not yet present on this server instance
+    if (this.getApartmentCount() >= MAX_STORED_APARTMENTS) {
+      return { ok: false };
+    }
+
+    const envKey = getEnvEncryptionKey();
+    const envAdmin = getEnvAdminPasscode();
     const stored: StoredApartmentRecord = {
-      id: rec.id,
-      code: normalizedCode,
-      buildingName: rec.buildingName.trim().slice(0, 120),
-      createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : new Date().toISOString(),
-      auth: {
-        adminPasswordHash: rec.auth.adminPasswordHash ?? null,
-        memberPasswordHash: rec.auth.memberPasswordHash ?? null,
-        adminPasswordUpdatedAt: rec.auth.adminPasswordUpdatedAt ?? null,
-        memberPasswordUpdatedAt: rec.auth.memberPasswordUpdatedAt ?? null,
-        adminTokenVersion: Number(rec.auth.adminTokenVersion) || 1,
-        memberTokenVersion: Number(rec.auth.memberTokenVersion) || 1,
-      },
-      wrappedDekAdmin: rec.wrappedDekAdmin ?? existing?.wrappedDekAdmin ?? null,
-      wrappedDekMember: rec.wrappedDekMember ?? existing?.wrappedDekMember ?? null,
-      wrappedDekEnvAdmin: existing?.wrappedDekEnvAdmin ?? null,
-      wrappedDekEnv: existing?.wrappedDekEnv ?? null,
-      encryptedLedger: {
-        algorithm: 'aes-256-gcm',
-        iv: rec.encryptedLedger.iv,
-        tag: rec.encryptedLedger.tag,
-        ciphertext: rec.encryptedLedger.ciphertext,
-        updatedAt: incomingUpdated || new Date().toISOString(),
-      },
+      ...incoming,
+      wrappedDekEnvAdmin: envAdmin ? wrapDekWithSecret(incomingDek, envAdmin, true) : null,
+      wrappedDekEnv: envKey ? wrapDekWithSecret(incomingDek, envKey, false) : null,
     };
-
-    this.storedApartments[rec.id] = stored;
-    this.unlockedCache.delete(rec.id);
+    const entry: ApartmentVaultEntry = {
+      id: stored.id,
+      code: stored.code,
+      createdAt: stored.createdAt,
+      ...incomingCore,
+      auth: stored.auth,
+    };
+    this.storedApartments[stored.id] = stored;
+    this.unlockedCache.set(stored.id, { dek: incomingDek, entry });
     this.writeVaultFile();
-    return true;
+    this.syncStoredToSupabase(stored, 'cloud_migrate');
+    return { ok: true, apartment: entry };
   }
 
   public registerApartment(params: {
@@ -694,6 +1006,7 @@ export class EncryptedLedgerVault {
     this.storedApartments[id] = stored;
     this.unlockedCache.set(id, { dek, entry });
     this.writeVaultFile();
+    this.syncStoredToSupabase(stored, 'register');
     return entry;
   }
 
@@ -769,10 +1082,25 @@ export class EncryptedLedgerVault {
   public authenticateAndUnlock(
     identifier: string,
     role: UserRole,
-    password: string
+    password: string,
+    cloudRecord?: unknown
   ):
     | { ok: true; apartment: ApartmentVaultEntry }
     | { ok: false; status: number; error: string } {
+    if (cloudRecord !== undefined && cloudRecord !== null) {
+      const cloudResult = this.tryAuthenticateCloudRecord(cloudRecord, role, password);
+      if (cloudResult.ok) {
+        return { ok: true, apartment: cloudResult.apartment };
+      }
+      if (cloudResult.rejectedOverwrite) {
+        return {
+          ok: false,
+          status: 401,
+          error: 'Cloud apartment record could not be verified against the existing encrypted vault.',
+        };
+      }
+    }
+
     const stored = this.findStoredApartmentByIdentifier(identifier);
     if (!stored) {
       return {
@@ -847,6 +1175,7 @@ export class EncryptedLedgerVault {
     const cached = this.unlockedCache.get(id);
     if (cached) return cached.entry;
 
+    if (!hasOwn(this.storedApartments, id)) return null;
     const stored = this.storedApartments[id];
     if (!stored) return null;
 

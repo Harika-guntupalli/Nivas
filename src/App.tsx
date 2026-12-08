@@ -139,26 +139,9 @@ export default function App() {
   const refreshCloudDirectory = useCallback(async (user: User) => {
     setCloudSyncBusy(true);
     try {
-      // Automatically migrate any locally encrypted apartments (e.g. from dev server) into Cloud Firestore
-      let migratedCount = 0;
-      try {
-        const localRes = await api.getLocalVaultRecords();
-        if (localRes.records.length > 0) {
-          migratedCount = await migrateLocalRecordsToCloud(user, localRes.records);
-        }
-      } catch {
-        // Non-fatal if local server has no records or migration already exists
-      }
-
       const list = await listCloudApartments(user);
       setCloudApartments(list);
-      if (migratedCount > 0) {
-        setCloudNotice(
-          `Synced ${migratedCount} saved ${migratedCount === 1 ? 'apartment' : 'apartments'} to cloud storage for browser access.`
-        );
-      } else {
-        setCloudNotice(null);
-      }
+      setCloudNotice(null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to sync with cloud storage.';
       setCloudNotice(msg.startsWith('{') ? 'Cloud sync permission check failed. Please sign in again.' : msg);
@@ -184,6 +167,31 @@ export default function App() {
     });
     return unsubscribe;
   }, [refreshCloudDirectory]);
+
+  // If the signed-in Apartment Admin is also connected to Google, automatically back up
+  // their authenticated apartment's encrypted envelope into Cloud Firestore if not synced yet.
+  useEffect(() => {
+    if (!firebaseUser || !token || session?.role !== 'admin') return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { record } = await api.getCurrentVaultRecord(token);
+        if (cancelled || !record) return;
+        const migrated = await migrateLocalRecordsToCloud(firebaseUser, [record]);
+        if (!cancelled && migrated > 0) {
+          const list = await listCloudApartments(firebaseUser);
+          if (!cancelled) {
+            setCloudApartments(list);
+          }
+        }
+      } catch {
+        // Non-fatal if already backed up or cloud permission belongs to another account
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseUser, token, session?.apartmentId, session?.role]);
 
   const syncEncryptedRecordToCloud = useCallback(
     async (
@@ -280,6 +288,12 @@ export default function App() {
   );
 
   function handleSignOut() {
+    const activeToken = token;
+    if (activeToken) {
+      void api.logout(activeToken).catch(() => {
+        // Ignore network errors on logout; client state is cleared immediately
+      });
+    }
     setToken(null);
     setSession(null);
     setDataset(null);
@@ -631,6 +645,7 @@ export default function App() {
   async function handleUpdatePasswords(payload: {
     memberPassword?: string;
     adminPassword?: string;
+    currentAdminPassword?: string;
   }) {
     if (!token) return;
     const res = await api.updatePasswords(token, payload);

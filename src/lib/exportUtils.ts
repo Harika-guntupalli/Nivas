@@ -348,6 +348,7 @@ export function exportStandaloneHtmlStatement(
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';" />
   <title>Building Maintenance Sheet — ${escapeHtml(formatMonthLabel(month))}</title>
   <style>
     * { box-sizing: border-box; }
