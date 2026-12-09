@@ -1,0 +1,182 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color: #0F172A;
+    background-color: #F8FAFC;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Contextual Ambient Backdrop Animations (GPU compositor-only: transform & opacity) */
+@keyframes nivas-drop-fall {
+  0% {
+    transform: translate3d(0, -14vh, 0) scale(0.9);
+    opacity: 0;
+  }
+  10% {
+    opacity: var(--drop-opacity, 0.34);
+  }
+  84% {
+    opacity: var(--drop-opacity, 0.34);
+  }
+  100% {
+    transform: translate3d(var(--drift-x, 12px), 112vh, 0) scale(1.04);
+    opacity: 0;
+  }
+}
+
+@keyframes nivas-water-ripple {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.25);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.32;
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1.9);
+    opacity: 0;
+  }
+}
+
+@keyframes nivas-float-up {
+  0% {
+    transform: translate3d(0, 108vh, 0) rotate(var(--rot-start, -4deg));
+    opacity: 0;
+  }
+  14% {
+    opacity: var(--item-opacity, 0.24);
+  }
+  84% {
+    opacity: var(--item-opacity, 0.24);
+  }
+  100% {
+    transform: translate3d(var(--drift-x, 18px), -18vh, 0) rotate(var(--rot-end, 6deg));
+    opacity: 0;
+  }
+}
+
+@keyframes nivas-drift-diag {
+  0% {
+    transform: translate3d(-8vw, 104vh, 0) rotate(var(--rot-start, -6deg));
+    opacity: 0;
+  }
+  15% {
+    opacity: var(--item-opacity, 0.22);
+  }
+  85% {
+    opacity: var(--item-opacity, 0.22);
+  }
+  100% {
+    transform: translate3d(var(--drift-x, 16vw), -16vh, 0) rotate(var(--rot-end, 8deg));
+    opacity: 0;
+  }
+}
+
+@keyframes nivas-orbit-slow {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) rotate(360deg);
+  }
+}
+
+@keyframes nivas-orb-breathe {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.55;
+  }
+  50% {
+    transform: translate3d(18px, -14px, 0) scale(1.08);
+    opacity: 0.85;
+  }
+}
+
+.ambient-drop {
+  animation: nivas-drop-fall var(--dur, 9s) linear var(--delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.ambient-ripple {
+  animation: nivas-water-ripple var(--dur, 5.5s) cubic-bezier(0.16, 1, 0.3, 1) var(--delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.ambient-float-up {
+  animation: nivas-float-up var(--dur, 18s) linear var(--delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.ambient-drift-diag {
+  animation: nivas-drift-diag var(--dur, 20s) linear var(--delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.ambient-orbit-slow {
+  animation: nivas-orbit-slow var(--dur, 48s) linear infinite;
+  will-change: transform;
+}
+
+.ambient-orb {
+  animation: nivas-orb-breathe var(--dur, 14s) ease-in-out var(--delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ambient-drop,
+  .ambient-ripple,
+  .ambient-float-up,
+  .ambient-drift-diag,
+  .ambient-orbit-slow,
+  .ambient-orb {
+    animation: none !important;
+    opacity: 0.16 !important;
+  }
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-sheet {
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+  }
+}
